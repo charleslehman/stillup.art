@@ -3,12 +3,17 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  MapPin,
   Maximize2,
+  Pencil,
+  RotateCcw,
   Share2,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { AdminUpdatePayload } from '../adminApi';
 import { trackEvent } from '../analytics';
 import {
   formatCoordinates,
@@ -20,7 +25,15 @@ import type { Spot } from '../types';
 interface SpotDrawerProps {
   spot: Spot | null;
   onClose: () => void;
-  onSpotUpdated?: (spot: Spot) => void;
+  onSpotUpdated?: (spot: Spot, previousId?: string) => void;
+  isAdmin?: boolean;
+  onAdminSave?: (
+    payload: AdminUpdatePayload
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onAdminMovePin?: (spot: Spot) => void;
+  onAdminDelete?: (
+    spotId: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 type VoteChoice = 'still_there' | 'gone';
@@ -63,7 +76,15 @@ function writeSavedVote(spotId: string, choice: VoteChoice): void {
   }
 }
 
-export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
+export function SpotDrawer({
+  spot,
+  onClose,
+  onSpotUpdated,
+  isAdmin = false,
+  onAdminSave,
+  onAdminMovePin,
+  onAdminDelete,
+}: SpotDrawerProps) {
   const [shareCopied, setShareCopied] = useState(false);
   const [coordsCopied, setCoordsCopied] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -71,6 +92,19 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
   const [votingStatus, setVotingStatus] = useState<VoteChoice | null>(null);
   const [voteError, setVoteError] = useState<string | null>(null);
   const lightboxZoomTrackedRef = useRef(false);
+
+  // Admin inline edit & delete state
+  const [editing, setEditing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editNeighborhood, setEditNeighborhood] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editSlug, setEditSlug] = useState('');
+  const [editLat, setEditLat] = useState('');
+  const [editLng, setEditLng] = useState('');
 
   // Lightbox zoom & pan state
   const [zoom, setZoom] = useState(1);
@@ -112,6 +146,10 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
     setVoteError(null);
     setVotingStatus(null);
     setUserVote(spot?.id ? readSavedVote(spot.id) : null);
+    setEditing(false);
+    setConfirmingDelete(false);
+    setAdminBusy(false);
+    setAdminError(null);
     closeLightbox();
   }, [spot?.id, closeLightbox]);
 
@@ -136,6 +174,13 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
         if (lightboxOpen) {
           event.stopPropagation();
           closeLightbox();
+        } else if (editing) {
+          event.stopPropagation();
+          setEditing(false);
+          setAdminError(null);
+        } else if (confirmingDelete) {
+          event.stopPropagation();
+          setConfirmingDelete(false);
         } else {
           onClose();
         }
@@ -158,7 +203,7 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [spot, lightboxOpen, closeLightbox, onClose, stepZoom, resetView]);
+  }, [spot, lightboxOpen, editing, confirmingDelete, closeLightbox, onClose, stepZoom, resetView]);
 
   if (!spot) {
     return null;
@@ -456,6 +501,89 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
     stepZoom(delta);
   };
 
+  const openEditForm = () => {
+    setEditTitle(spot.title ?? '');
+    setEditArtist(spot.artist ?? '');
+    setEditNeighborhood(spot.neighborhood ?? '');
+    setEditNotes(spot.notes ?? '');
+    setEditSlug(spot.id);
+    setEditLat(String(spot.latitude));
+    setEditLng(String(spot.longitude));
+    setAdminError(null);
+    setConfirmingDelete(false);
+    setEditing(true);
+  };
+
+  const handleAdminSubmitEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onAdminSave) return;
+
+    const latNum = Number(editLat);
+    const lngNum = Number(editLng);
+    if (
+      !Number.isFinite(latNum) ||
+      !Number.isFinite(lngNum) ||
+      latNum < -90 ||
+      latNum > 90 ||
+      lngNum < -180 ||
+      lngNum > 180 ||
+      (latNum === 0 && lngNum === 0)
+    ) {
+      setAdminError('Enter valid decimal latitude and longitude coordinates.');
+      return;
+    }
+
+    setAdminError(null);
+    setAdminBusy(true);
+    const result = await onAdminSave({
+      id: spot.id,
+      newId: editSlug.trim() !== spot.id ? editSlug.trim() : undefined,
+      title: editTitle.trim() || null,
+      artist: editArtist.trim() || null,
+      neighborhood: editNeighborhood.trim() || null,
+      notes: editNotes.trim() || null,
+      latitude: Number(latNum.toFixed(6)),
+      longitude: Number(lngNum.toFixed(6)),
+    });
+    setAdminBusy(false);
+
+    if (!result.ok) {
+      setAdminError(result.error);
+      return;
+    }
+    setEditing(false);
+  };
+
+  const handleAdminQuickAction = async (
+    action: 'verify_now' | 'reset_votes'
+  ) => {
+    if (!onAdminSave) return;
+    setAdminError(null);
+    setAdminBusy(true);
+    const result = await onAdminSave({
+      id: spot.id,
+      markVerifiedNow: action === 'verify_now',
+      resetVotes: action === 'reset_votes',
+    });
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminError(result.error);
+    }
+  };
+
+  const handleAdminConfirmDelete = async () => {
+    if (!onAdminDelete) return;
+    setAdminError(null);
+    setAdminBusy(true);
+    const result = await onAdminDelete(spot.id);
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminError(result.error);
+      return;
+    }
+    setConfirmingDelete(false);
+  };
+
   const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${spot.latitude},${spot.longitude}`;
 
   const lastVerifiedIso = spot.lastVerifiedAt || spot.createdAt;
@@ -518,8 +646,255 @@ export function SpotDrawer({ spot, onClose, onSpotUpdated }: SpotDrawerProps) {
           </div>
         </div>
 
+        {/* Admin Controls Bar (only visible in Admin Mode) */}
+        {isAdmin && (
+          <div className="px-4 py-2 border-b border-[#E2E2DF] bg-[#F1F0EC]/70 shrink-0 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#666666]">
+                Admin
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => (editing ? setEditing(false) : openEditForm())}
+                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
+                    editing
+                      ? 'bg-[#111111] text-[#FAF9F6] border-[#111111]'
+                      : 'bg-[#FAF9F6] text-[#111111] border-[#E2E2DF] hover:border-[#111111]'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" strokeWidth={1.5} />
+                  <span>{editing ? 'Editing' : 'Edit'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => onAdminMovePin?.(spot)}
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#111111] transition-colors cursor-pointer"
+                >
+                  <MapPin className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Move pin</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => {
+                    setEditing(false);
+                    setAdminError(null);
+                    setConfirmingDelete((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
+                    confirmingDelete
+                      ? 'bg-[#B91C1C] text-[#FAF9F6] border-[#B91C1C]'
+                      : 'bg-[#FAF9F6] text-[#B91C1C] border-[#E2E2DF] hover:border-[#B91C1C]'
+                  }`}
+                >
+                  <Trash2 className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+
+            {confirmingDelete && (
+              <div className="pt-1.5 border-t border-[#E2E2DF] flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#B91C1C]">
+                  Permanently delete this piece?
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() => setConfirmingDelete(false)}
+                    className="px-2 py-1 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase text-[#666666] hover:text-[#111111] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={handleAdminConfirmDelete}
+                    className="px-2.5 py-1 border border-[#B91C1C] rounded-[2px] bg-[#B91C1C] font-mono text-[10px] uppercase text-[#FAF9F6] hover:bg-[#B91C1C]/90 cursor-pointer disabled:opacity-50"
+                  >
+                    {adminBusy ? 'Deleting...' : 'Confirm'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {adminError && !editing && (
+              <p role="alert" className="text-[11px] text-[#B91C1C]">
+                {adminError}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Scrollable Gallery Content */}
         <div className="overflow-y-auto flex-1">
+          {isAdmin && editing && (
+            <form
+              onSubmit={handleAdminSubmitEdit}
+              className="p-4 border-b border-[#E2E2DF] bg-[#FAF9F6] space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#111111]">
+                  Edit Properties
+                </span>
+                <span className="font-mono text-[10px] text-[#666666]">
+                  stillup.art/{spot.id}
+                </span>
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="Untitled Piece"
+                  className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                    Artist
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={editArtist}
+                    onChange={(e) => setEditArtist(e.target.value)}
+                    placeholder="Optional"
+                    className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                    Neighborhood
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={editNeighborhood}
+                    onChange={(e) => setEditNeighborhood(e.target.value)}
+                    placeholder="e.g. East 6th"
+                    className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Optional details about placement or condition"
+                  className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  URL Slug
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={editSlug}
+                  onChange={(e) => setEditSlug(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] font-mono text-[12px] text-[#111111]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                    Latitude
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editLat}
+                    onChange={(e) => setEditLat(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] font-mono text-[12px] text-[#111111] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                    Longitude
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editLng}
+                    onChange={(e) => setEditLng(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] font-mono text-[12px] text-[#111111] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-1 border-t border-[#E2E2DF] flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => handleAdminQuickAction('verify_now')}
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#111111] cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Mark verified now</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => handleAdminQuickAction('reset_votes')}
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#666666] hover:text-[#111111] cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Reset votes</span>
+                </button>
+              </div>
+
+              {adminError && (
+                <p role="alert" className="text-[11px] text-[#B91C1C]">
+                  {adminError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => {
+                    setEditing(false);
+                    setAdminError(null);
+                  }}
+                  className="px-3 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] hover:border-[#111111] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminBusy}
+                  className="px-3.5 py-1.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[12px] text-[#FAF9F6] hover:bg-[#111111]/90 cursor-pointer disabled:opacity-50"
+                >
+                  {adminBusy ? 'Saving...' : 'Save changes'}
+                </button>
+              </div>
+            </form>
+          )}
           <div className="relative w-full bg-[#F1F0EC] border-b border-[#E2E2DF] group">
             <button
               type="button"

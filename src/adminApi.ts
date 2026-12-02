@@ -1,0 +1,184 @@
+import type { Spot } from './types';
+
+const ADMIN_STORAGE_KEY = 'stillup-admin-passcode-v1';
+
+export function readStoredAdminPasscode(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(ADMIN_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredAdminPasscode(passcode: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (passcode && passcode.trim()) {
+      window.localStorage.setItem(ADMIN_STORAGE_KEY, passcode.trim());
+    } else {
+      window.localStorage.removeItem(ADMIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isLocalhost(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1'
+  );
+}
+
+export interface AdminUpdatePayload {
+  id: string;
+  newId?: string;
+  title?: string | null;
+  artist?: string | null;
+  notes?: string | null;
+  neighborhood?: string | null;
+  latitude?: number;
+  longitude?: number;
+  markVerifiedNow?: boolean;
+  resetVotes?: boolean;
+}
+
+export async function verifyAdminPasscode(
+  passcode: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await fetch('/api/admin', {
+      method: 'POST',
+      headers: {
+        'X-Admin-Passcode': passcode,
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.ok && contentType.includes('application/json')) {
+      return { ok: true };
+    }
+
+    if ((res.status === 404 || !contentType.includes('application/json')) && isLocalhost()) {
+      return { ok: true };
+    }
+
+    const body = contentType.includes('application/json')
+      ? ((await res.json()) as { error?: string })
+      : null;
+    return {
+      ok: false,
+      error: body?.error || 'Invalid passcode.',
+    };
+  } catch {
+    return { ok: false, error: 'Network error while verifying passcode.' };
+  }
+}
+
+export async function updateSpotAsAdmin(
+  passcode: string,
+  payload: AdminUpdatePayload,
+  fallbackSpot?: Spot
+): Promise<
+  { ok: true; spot: Spot; previousId: string } | { ok: false; error: string; unauthorized?: boolean }
+> {
+  try {
+    const res = await fetch('/api/admin', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Passcode': passcode,
+      },
+      body: JSON.stringify(payload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as { spot: Spot; previousId: string };
+      return { ok: true, spot: data.spot, previousId: data.previousId || payload.id };
+    }
+
+    // Local vite dev/preview fallback when Netlify Functions aren't running
+    if (
+      (res.status === 404 || !contentType.includes('application/json')) &&
+      isLocalhost() &&
+      fallbackSpot
+    ) {
+      const nowIso = new Date().toISOString();
+      const updated: Spot = {
+        ...fallbackSpot,
+        id: payload.newId?.trim() || fallbackSpot.id,
+        title: payload.title !== undefined ? payload.title : fallbackSpot.title,
+        artist: payload.artist !== undefined ? payload.artist : fallbackSpot.artist,
+        notes: payload.notes !== undefined ? payload.notes : fallbackSpot.notes,
+        neighborhood:
+          payload.neighborhood !== undefined
+            ? payload.neighborhood
+            : fallbackSpot.neighborhood,
+        latitude: payload.latitude ?? fallbackSpot.latitude,
+        longitude: payload.longitude ?? fallbackSpot.longitude,
+      };
+      if (payload.resetVotes) {
+        updated.stillThereCount = 0;
+        updated.goneCount = 0;
+        updated.lastGoneAt = null;
+        updated.lastVerifiedAt = updated.createdAt;
+      }
+      if (payload.markVerifiedNow) {
+        updated.lastVerifiedAt = nowIso;
+        updated.lastGoneAt = null;
+      }
+      return { ok: true, spot: updated, previousId: fallbackSpot.id };
+    }
+
+    const body = contentType.includes('application/json')
+      ? ((await res.json()) as { error?: string })
+      : null;
+    return {
+      ok: false,
+      error: body?.error || 'Could not save changes.',
+      unauthorized: res.status === 401,
+    };
+  } catch {
+    return { ok: false, error: 'Network error while saving changes.' };
+  }
+}
+
+export async function deleteSpotAsAdmin(
+  passcode: string,
+  id: string
+): Promise<
+  { ok: true; deletedId: string } | { ok: false; error: string; unauthorized?: boolean }
+> {
+  try {
+    const res = await fetch(`/api/admin?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Admin-Passcode': passcode,
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.ok && contentType.includes('application/json')) {
+      return { ok: true, deletedId: id };
+    }
+
+    if ((res.status === 404 || !contentType.includes('application/json')) && isLocalhost()) {
+      return { ok: true, deletedId: id };
+    }
+
+    const body = contentType.includes('application/json')
+      ? ((await res.json()) as { error?: string })
+      : null;
+    return {
+      ok: false,
+      error: body?.error || 'Could not delete piece.',
+      unauthorized: res.status === 401,
+    };
+  } catch {
+    return { ok: false, error: 'Network error while deleting piece.' };
+  }
+}

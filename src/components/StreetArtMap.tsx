@@ -30,6 +30,9 @@ interface StreetArtMapProps {
   onSelectSpot: (spotId: string | null) => void;
   isPickingLocation: boolean;
   pickInitialCoords: { latitude: number; longitude: number } | null;
+  pickLabel?: string;
+  pickConfirmLabel?: string;
+  pickBusy?: boolean;
   onConfirmLocation: (coords: { latitude: number; longitude: number }) => void;
   onCancelPicking: () => void;
   flyToCoords: { latitude: number; longitude: number; zoom?: number } | null;
@@ -84,6 +87,9 @@ export function StreetArtMap({
   onSelectSpot,
   isPickingLocation,
   pickInitialCoords,
+  pickLabel,
+  pickConfirmLabel,
+  pickBusy = false,
   onConfirmLocation,
   onCancelPicking,
   flyToCoords,
@@ -570,10 +576,10 @@ export function StreetArtMap({
 
           <div className="fixed z-30 bottom-6 left-1/2 -translate-x-1/2 w-[calc(100vw-24px)] max-w-[420px] bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[12px] text-[#666666]">
-                Drag map to position crosshair
+              <span className="text-[12px] text-[#666666] truncate">
+                {pickLabel || 'Drag map to position crosshair'}
               </span>
-              <span className="font-mono text-[11px] text-[#111111] tabular-nums">
+              <span className="font-mono text-[11px] text-[#111111] tabular-nums shrink-0">
                 {formatCoordinates(
                   crosshairCoords.latitude,
                   crosshairCoords.longitude
@@ -584,19 +590,21 @@ export function StreetArtMap({
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={pickBusy}
                 onClick={onCancelPicking}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-50"
               >
                 <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>Cancel</span>
               </button>
               <button
                 type="button"
+                disabled={pickBusy}
                 onClick={() => onConfirmLocation(crosshairCoords)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[12px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[12px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Set Location</span>
+                <span>{pickBusy ? 'Saving...' : pickConfirmLabel || 'Set Location'}</span>
               </button>
             </div>
           </div>

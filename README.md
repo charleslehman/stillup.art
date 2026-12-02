@@ -41,6 +41,7 @@ The map is a quiet white gallery wall; street art photographs are the only thing
 - `netlify/functions/spots.mts` — `GET` / `POST /api/spots` (rate-limited, origin-checked, pure title slugs like `/stay-weird-austin` or 5-char codes like `/y754r`). Uses Netlify Blobs (`stillup-prod`, `consistency: 'strong'`) by default and auto-switches to Supabase Postgres + Storage if `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` are set.
 - `netlify/functions/image.mts` — `GET /api/image/:id` (accepts optional `.jpg`/`.png`/`.webp` suffix, `?og=1` thumbnail lookup, explicit `Content-Length`).
 - `netlify/functions/verify.mts` — `POST /api/verify` (`still_there` / `gone` votes updating `lastVerifiedAt` / `lastGoneAt`).
+- `netlify/functions/admin.mts` — `POST` / `PATCH` / `DELETE /api/admin` protected by `ADMIN_PASSCODE` env var (timing-safe SHA-256 check + rate limiting) for editing metadata/slugs, moving pins on the map, verifying/resetting votes, and deleting pieces + image blobs.
 - `netlify/edge-functions/og.ts` — Dynamic Open Graph + Twitter card injection on `/<slug>` using `< 250 KB` Netlify Image CDN thumbnails (`/.netlify/images?w=800&q=75&fm=jpg`) for WhatsApp, iMessage, X, and Slack previews.
 - `public/maplibre-gl-worker.mjs` — Self-hosted MapLibre GL JS v6 module worker.
 - `supabase/schema.sql` — Optional Postgres + Storage RLS schema.
@@ -68,3 +69,12 @@ npm run lint      # ESLint check
 ```
 
 Connect `charleslehman/stillup.art` to Netlify (build command `npm run build`, publish directory `dist`) and point `stillup.art` DNS in GoDaddy (`A @ -> 75.2.60.5`, `CNAME www -> <your-site>.netlify.app`).
+
+### Admin Mode
+
+Set `ADMIN_PASSCODE` in Netlify → **Site configuration → Environment variables** and redeploy. Unlock Admin Mode from:
+- `https://stillup.art/admin` (or `/?admin`)
+- Keyboard shortcut `Cmd+Shift+A` (`Ctrl+Shift+A`)
+- **About → Admin** (mobile-friendly)
+
+Once unlocked, every piece drawer gets **Edit**, **Move pin** (interactive crosshair), and **Delete** controls, and a compact **Admin · Manage** bar appears at bottom-left for searching and bulk-managing all pieces.

@@ -43,7 +43,12 @@ function extractSpotId(url: URL): string | null {
   const match = path.match(/^\/([^/]+?)\/?$/);
   if (match) {
     const segment = decodeURIComponent(match[1]).trim();
-    if (segment && segment !== 'index.html' && !segment.includes('.')) {
+    if (
+      segment &&
+      segment !== 'admin' &&
+      segment !== 'index.html' &&
+      !segment.includes('.')
+    ) {
       return segment;
     }
   }

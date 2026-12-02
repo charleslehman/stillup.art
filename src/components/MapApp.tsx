@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Plus } from 'lucide-react';
+import { List, LogOut, Plus, Shield } from 'lucide-react';
+import {
+  deleteSpotAsAdmin,
+  readStoredAdminPasscode,
+  updateSpotAsAdmin,
+  writeStoredAdminPasscode,
+  type AdminUpdatePayload,
+} from '../adminApi';
 import { trackEvent } from '../analytics';
 import { INITIAL_SPOTS } from '../data/initialSpots';
 import { formatCoordinates, getFilterCutoffDate } from '../format';
 import type { FilterRange, Spot } from '../types';
 import { AboutModal } from './AboutModal';
+import { AdminAuthModal } from './AdminAuthModal';
+import { AdminListModal } from './AdminListModal';
 import { SpotDrawer } from './SpotDrawer';
 import { StreetArtMap } from './StreetArtMap';
 import { TimeFilter } from './TimeFilter';
@@ -14,6 +23,12 @@ import {
   UploadModal,
   type UploadDraft,
 } from './UploadModal';
+
+function isAdminEntryUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (/^\/admin\/?$/i.test(window.location.pathname)) return true;
+  return new URLSearchParams(window.location.search).has('admin');
+}
 
 function readSpotIdFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
@@ -24,6 +39,7 @@ function readSpotIdFromUrl(): string | null {
     const segment = decodeURIComponent(match[1]).trim();
     if (
       segment &&
+      segment !== 'admin' &&
       segment !== 'index.html' &&
       segment !== 'api' &&
       !segment.includes('.')
@@ -54,6 +70,17 @@ export function MapApp() {
     latitude: number;
     longitude: number;
   } | null>(null);
+
+  // Admin Mode state
+  const [adminPasscode, setAdminPasscode] = useState<string | null>(() =>
+    readStoredAdminPasscode()
+  );
+  const [adminAuthOpen, setAdminAuthOpen] = useState(false);
+  const [adminListOpen, setAdminListOpen] = useState(false);
+  const [movingSpot, setMovingSpot] = useState<Spot | null>(null);
+  const [movingBusy, setMovingBusy] = useState(false);
+  const [adminNotice, setAdminNotice] = useState<string | null>(null);
+  const isAdmin = Boolean(adminPasscode);
 
   const spotsRef = useRef<Spot[]>(spots);
   spotsRef.current = spots;
@@ -141,15 +168,44 @@ export function MapApp() {
     window.history.pushState({ spotId }, '', targetPath);
   }, []);
 
-  // Normalize legacy /?spot=<id> URLs cleanly in place
+  // Normalize legacy /?spot=<id> or /admin entry URLs cleanly in place
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const enteringAdmin = isAdminEntryUrl();
     const id = readSpotIdFromUrl();
     const cleanPath = id ? `/${encodeURIComponent(id)}` : '/';
     if (window.location.pathname !== cleanPath || window.location.search) {
       window.history.replaceState({ spotId: id }, '', cleanPath);
     }
+    if (enteringAdmin) {
+      if (readStoredAdminPasscode()) {
+        setAdminListOpen(true);
+      } else {
+        setAdminAuthOpen(true);
+      }
+    }
   }, []);
+
+  // Keyboard shortcut: Cmd+Shift+A / Ctrl+Shift+A opens Admin Mode
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === 'a'
+      ) {
+        event.preventDefault();
+        if (adminPasscode) {
+          setAdminListOpen((prev) => !prev);
+        } else {
+          setAdminAuthOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [adminPasscode]);
 
   const handleSelectSpot = useCallback(
     (spotId: string | null) => {
@@ -215,10 +271,62 @@ export function MapApp() {
     setIsPickingLocation(true);
   };
 
-  const handleConfirmLocation = (coords: {
+  const handleConfirmLocation = async (coords: {
     latitude: number;
     longitude: number;
   }) => {
+    // Admin repositioning an existing pin
+    if (movingSpot) {
+      if (!adminPasscode) {
+        setMovingSpot(null);
+        setIsPickingLocation(false);
+        setAdminAuthOpen(true);
+        return;
+      }
+
+      setMovingBusy(true);
+      setAdminNotice(null);
+      const result = await updateSpotAsAdmin(
+        adminPasscode,
+        {
+          id: movingSpot.id,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+        },
+        movingSpot
+      );
+      setMovingBusy(false);
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          writeStoredAdminPasscode(null);
+          setAdminPasscode(null);
+          setMovingSpot(null);
+          setIsPickingLocation(false);
+          setAdminAuthOpen(true);
+        } else {
+          setAdminNotice(result.error);
+        }
+        return;
+      }
+
+      setSpots((prev) =>
+        prev.map((item) => (item.id === result.previousId ? result.spot : item))
+      );
+      const moved = result.spot;
+      setMovingSpot(null);
+      setIsPickingLocation(false);
+      setSelectedSpotId(moved.id);
+      syncSpotUrl(moved.id);
+      setFlyToCoords({
+        latitude: moved.latitude,
+        longitude: moved.longitude,
+        zoom: 16,
+      });
+      return;
+    }
+
+    // Standard new-piece upload location pick
     setUploadDraft((prev) => ({
       ...prev,
       latitude: coords.latitude,
@@ -231,6 +339,15 @@ export function MapApp() {
   };
 
   const handleCancelPicking = () => {
+    if (movingSpot) {
+      const targetId = movingSpot.id;
+      setMovingSpot(null);
+      setIsPickingLocation(false);
+      setAdminNotice(null);
+      setSelectedSpotId(targetId);
+      syncSpotUrl(targetId);
+      return;
+    }
     setIsPickingLocation(false);
     setUploadOpen(true);
   };
@@ -249,11 +366,128 @@ export function MapApp() {
     });
   };
 
-  const handleSpotUpdated = useCallback((updated: Spot) => {
-    setSpots((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item))
-    );
+  const handleSpotUpdated = useCallback(
+    (updated: Spot, previousId?: string) => {
+      const matchId = previousId || updated.id;
+      setSpots((prev) =>
+        prev.map((item) => (item.id === matchId ? updated : item))
+      );
+      if (previousId && previousId !== updated.id) {
+        setSelectedSpotId((curr) => (curr === previousId ? updated.id : curr));
+        syncSpotUrl(updated.id);
+      }
+    },
+    [syncSpotUrl]
+  );
+
+  const handleAdminAuthenticated = useCallback((passcode: string) => {
+    writeStoredAdminPasscode(passcode);
+    setAdminPasscode(passcode);
+    setAdminAuthOpen(false);
+    setAdminNotice(null);
   }, []);
+
+  const handleAdminSignOut = useCallback(() => {
+    writeStoredAdminPasscode(null);
+    setAdminPasscode(null);
+    setAdminListOpen(false);
+    setMovingSpot(null);
+    setIsPickingLocation(false);
+    setAdminNotice(null);
+  }, []);
+
+  const handleAdminSave = useCallback(
+    async (
+      payload: AdminUpdatePayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!adminPasscode) {
+        setAdminAuthOpen(true);
+        return { ok: false, error: 'Admin session expired.' };
+      }
+
+      const fallback = spotsRef.current.find((s) => s.id === payload.id);
+      const result = await updateSpotAsAdmin(adminPasscode, payload, fallback);
+      if (!result.ok) {
+        if (result.unauthorized) {
+          writeStoredAdminPasscode(null);
+          setAdminPasscode(null);
+          setAdminAuthOpen(true);
+        }
+        return { ok: false, error: result.error };
+      }
+
+      handleSpotUpdated(result.spot, result.previousId);
+      if (
+        payload.latitude !== undefined &&
+        payload.longitude !== undefined &&
+        (payload.latitude !== fallback?.latitude ||
+          payload.longitude !== fallback?.longitude)
+      ) {
+        setFlyToCoords({
+          latitude: result.spot.latitude,
+          longitude: result.spot.longitude,
+          zoom: 15.5,
+        });
+      }
+      return { ok: true };
+    },
+    [adminPasscode, handleSpotUpdated]
+  );
+
+  const handleAdminDelete = useCallback(
+    async (
+      spotId: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!adminPasscode) {
+        setAdminAuthOpen(true);
+        return { ok: false, error: 'Admin session expired.' };
+      }
+
+      const result = await deleteSpotAsAdmin(adminPasscode, spotId);
+      if (!result.ok) {
+        if (result.unauthorized) {
+          writeStoredAdminPasscode(null);
+          setAdminPasscode(null);
+          setAdminAuthOpen(true);
+        }
+        return { ok: false, error: result.error };
+      }
+
+      setSpots((prev) => prev.filter((item) => item.id !== spotId));
+      setSelectedSpotId((curr) => {
+        if (curr === spotId) {
+          syncSpotUrl(null);
+          return null;
+        }
+        return curr;
+      });
+      return { ok: true };
+    },
+    [adminPasscode, syncSpotUrl]
+  );
+
+  const handleAdminStartMovePin = useCallback((spot: Spot) => {
+    setUploadOpen(false);
+    setAdminListOpen(false);
+    setAdminNotice(null);
+    setMovingSpot(spot);
+    setIsPickingLocation(true);
+  }, []);
+
+  const handleSelectSpotFromList = useCallback(
+    (spotId: string) => {
+      handleSelectSpot(spotId);
+      const target = spotsRef.current.find((s) => s.id === spotId);
+      if (target) {
+        setFlyToCoords({
+          latitude: target.latitude,
+          longitude: target.longitude,
+          zoom: 15.5,
+        });
+      }
+    },
+    [handleSelectSpot]
+  );
 
   const handleFlyToComplete = useCallback(() => {
     setFlyToCoords(null);
@@ -330,26 +564,47 @@ export function MapApp() {
       <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#FAF9F6] text-[#111111] selection:bg-[#111111] selection:text-[#FAF9F6]">
         <StreetArtMap
           spots={filteredSpots}
-          selectedSpotId={selectedSpotId}
+          selectedSpotId={movingSpot ? movingSpot.id : selectedSpotId}
           initialFocusSpot={initialFocusSpot}
           userLocation={userLocation}
           onSelectSpot={handleSelectSpot}
           isPickingLocation={isPickingLocation}
           pickInitialCoords={
-            uploadDraft.latitude !== null && uploadDraft.longitude !== null
+            movingSpot
               ? {
-                  latitude: uploadDraft.latitude,
-                  longitude: uploadDraft.longitude,
+                  latitude: movingSpot.latitude,
+                  longitude: movingSpot.longitude,
                 }
-              : userLocation
+              : uploadDraft.latitude !== null && uploadDraft.longitude !== null
+                ? {
+                    latitude: uploadDraft.latitude,
+                    longitude: uploadDraft.longitude,
+                  }
+                : userLocation
           }
+          pickLabel={
+            movingSpot
+              ? `Move pin · ${movingSpot.title || movingSpot.id}`
+              : undefined
+          }
+          pickConfirmLabel={movingSpot ? 'Save Pin' : undefined}
+          pickBusy={movingBusy}
           onConfirmLocation={handleConfirmLocation}
           onCancelPicking={handleCancelPicking}
           flyToCoords={flyToCoords}
           onFlyToComplete={handleFlyToComplete}
           onUserLocation={setUserLocation}
-          drawerOpen={Boolean(selectedSpot)}
+          drawerOpen={Boolean(selectedSpot) && !movingSpot}
         />
+
+        {adminNotice && (
+          <div
+            role="alert"
+            className="fixed z-40 top-14 left-1/2 -translate-x-1/2 px-3 py-2 bg-[#FAF9F6] border border-[#B91C1C] rounded-[2px] text-[12px] text-[#B91C1C] shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+          >
+            {adminNotice}
+          </div>
+        )}
 
         {!isPickingLocation && (
           <div className="fixed z-20 top-3 left-3 sm:top-4 sm:left-4">
@@ -381,7 +636,7 @@ export function MapApp() {
         )}
 
         {!isPickingLocation && (
-          <div className="fixed z-20 bottom-3 left-3 sm:bottom-4 sm:left-4">
+          <div className="fixed z-20 bottom-3 left-3 sm:bottom-4 sm:left-4 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -392,16 +647,70 @@ export function MapApp() {
             >
               About
             </button>
+
+            {isAdmin && (
+              <div className="inline-flex items-center bg-[#111111] text-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#FAF9F6]/20 font-mono text-[10px] leading-none uppercase tracking-[0.06em]">
+                <span className="inline-flex items-center gap-1 px-2 py-2">
+                  <Shield className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Admin</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAdminListOpen(true)}
+                  className="inline-flex items-center gap-1 px-2 py-2 hover:bg-[#FAF9F6]/15 transition-colors cursor-pointer"
+                >
+                  <List className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Manage ({spots.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAdminSignOut}
+                  title="Exit admin mode"
+                  aria-label="Exit admin mode"
+                  className="inline-flex items-center justify-center px-2 py-2 hover:bg-[#FAF9F6]/15 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         <SpotDrawer
-          spot={selectedSpot}
+          spot={movingSpot ? null : selectedSpot}
           onClose={() => handleSelectSpot(null)}
           onSpotUpdated={handleSpotUpdated}
+          isAdmin={isAdmin}
+          onAdminSave={handleAdminSave}
+          onAdminMovePin={handleAdminStartMovePin}
+          onAdminDelete={handleAdminDelete}
         />
 
-        <AboutModal isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
+        <AboutModal
+          isOpen={aboutOpen}
+          onClose={() => setAboutOpen(false)}
+          isAdmin={isAdmin}
+          onOpenAdmin={() =>
+            isAdmin ? setAdminListOpen(true) : setAdminAuthOpen(true)
+          }
+        />
+
+        <AdminAuthModal
+          isOpen={adminAuthOpen}
+          onClose={() => setAdminAuthOpen(false)}
+          onAuthenticated={handleAdminAuthenticated}
+        />
+
+        <AdminListModal
+          isOpen={adminListOpen}
+          spots={spots}
+          onClose={() => setAdminListOpen(false)}
+          onSelectSpot={handleSelectSpotFromList}
+          onMoveSpot={handleAdminStartMovePin}
+          onDeleteSpot={async (id) => {
+            await handleAdminDelete(id);
+          }}
+        />
 
         <UploadModal
           isOpen={uploadOpen}

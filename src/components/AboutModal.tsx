@@ -4,9 +4,16 @@ import { X } from 'lucide-react';
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
 }
 
-export function AboutModal({ isOpen, onClose }: AboutModalProps) {
+export function AboutModal({
+  isOpen,
+  onClose,
+  isAdmin = false,
+  onOpenAdmin,
+}: AboutModalProps) {
   useEffect(() => {
     if (!isOpen) return;
 
@@ -70,7 +77,24 @@ export function AboutModal({ isOpen, onClose }: AboutModalProps) {
         </div>
 
         <div className="px-4 py-2.5 border-t border-[#E2E2DF] flex items-center justify-between font-mono text-[10px] tracking-[0.04em] text-[#666666]">
-          <span>STILLUP.ART</span>
+          <div className="flex items-center gap-2">
+            <span>STILLUP.ART</span>
+            {onOpenAdmin && (
+              <>
+                <span className="text-[#E2E2DF]">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAdmin();
+                  }}
+                  className="hover:text-[#111111] hover:underline transition-colors cursor-pointer uppercase"
+                >
+                  {isAdmin ? 'Admin active' : 'Admin'}
+                </button>
+              </>
+            )}
+          </div>
           <a
             href="https://charleslehman.com"
             target="_blank"

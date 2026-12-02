@@ -108,6 +108,7 @@ function generateCleanSpotId(
 
     if (
       base &&
+      base !== 'admin' &&
       base !== 'index' &&
       base !== 'api' &&
       base !== 'assets' &&
