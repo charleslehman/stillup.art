@@ -10,6 +10,7 @@ create table if not exists public.spots (
   longitude double precision not null check (longitude >= -180 and longitude <= 180),
   title text check (title is null or char_length(title) <= 120),
   artist text check (artist is null or char_length(artist) <= 80),
+  artist_instagram text check (artist_instagram is null or char_length(artist_instagram) <= 30),
   notes text check (notes is null or char_length(notes) <= 500),
   neighborhood text check (neighborhood is null or char_length(neighborhood) <= 80),
   taken_at timestamptz,

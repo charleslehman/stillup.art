@@ -6,6 +6,7 @@ export type StillUpEventName =
   | 'stillup-lightbox-open'
   | 'stillup-lightbox-zoom'
   | 'stillup-share'
+  | 'stillup-artist-instagram'
   | 'stillup-copy-coords'
   | 'stillup-directions'
   | 'stillup-verify'

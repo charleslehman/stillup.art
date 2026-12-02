@@ -76,3 +76,33 @@ export function getFilterCutoffDate(
       return null;
   }
 }
+
+/**
+ * Normalizes an Instagram handle or profile URL (e.g. "@eye_dr", "eye_dr",
+ * "https://instagram.com/eye_dr/") to a clean username without "@", or null if invalid/empty.
+ */
+export function normalizeInstagramHandle(
+  raw: string | null | undefined
+): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let value = raw.trim();
+  if (!value) return null;
+
+  // Extract handle from full Instagram URL if pasted
+  const urlMatch = value.match(
+    /(?:https?:\/\/)?(?:www\.)?instagram\.com\/([A-Za-z0-9._]{1,30})(?:[/?#]|$)/i
+  );
+  if (urlMatch) {
+    value = urlMatch[1];
+  }
+
+  value = value.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  if (!/^[A-Za-z0-9._]{1,30}$/.test(value)) {
+    return null;
+  }
+  return value;
+}
+
+export function getInstagramProfileUrl(handle: string): string {
+  return `https://www.instagram.com/${encodeURIComponent(handle)}/`;
+}

@@ -1,7 +1,10 @@
 import { getDeployStore, getStore } from '@netlify/blobs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { INITIAL_SPOTS } from '../../src/data/initialSpots';
-import { getFilterCutoffDate } from '../../src/format';
+import {
+  getFilterCutoffDate,
+  normalizeInstagramHandle,
+} from '../../src/format';
 import {
   isFilterRange,
   type FilterRange,
@@ -159,6 +162,7 @@ interface SpotRow {
   longitude: number;
   title: string | null;
   artist: string | null;
+  artist_instagram?: string | null;
   notes: string | null;
   neighborhood: string | null;
   taken_at: string | null;
@@ -177,6 +181,7 @@ function rowToSpot(row: SpotRow): Spot {
     longitude: row.longitude,
     title: row.title,
     artist: row.artist,
+    artistInstagram: row.artist_instagram ?? null,
     notes: row.notes,
     neighborhood: row.neighborhood,
     takenAt: row.taken_at,
@@ -388,6 +393,9 @@ export default async function handler(
 
       const title = sanitizeOptionalText(formData.get('title'), 120);
       const artist = sanitizeOptionalText(formData.get('artist'), 80);
+      const artistInstagram = normalizeInstagramHandle(
+        sanitizeOptionalText(formData.get('artistInstagram'), 120)
+      );
       const notes = sanitizeOptionalText(formData.get('notes'), 500);
       const neighborhood = sanitizeOptionalText(
         formData.get('neighborhood'),
@@ -439,6 +447,7 @@ export default async function handler(
             longitude: Number(longitude.toFixed(6)),
             title,
             artist,
+            artist_instagram: artistInstagram,
             notes,
             neighborhood,
             taken_at: takenAt,
@@ -489,6 +498,7 @@ export default async function handler(
         longitude: Number(longitude.toFixed(6)),
         title,
         artist,
+        artistInstagram,
         notes,
         neighborhood,
         takenAt: takenAt ?? nowIso,

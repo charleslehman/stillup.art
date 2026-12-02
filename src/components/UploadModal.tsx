@@ -6,7 +6,7 @@ import {
   compressSpotImage,
   extractExifData,
 } from '../exif';
-import { formatCoordinates } from '../format';
+import { formatCoordinates, normalizeInstagramHandle } from '../format';
 import type { Spot } from '../types';
 
 export interface UploadDraft {
@@ -22,6 +22,7 @@ export interface UploadDraft {
   takenAt: string | null;
   title: string;
   artist: string;
+  artistInstagram: string;
   neighborhood: string;
   notes: string;
 }
@@ -39,6 +40,7 @@ export const EMPTY_UPLOAD_DRAFT: UploadDraft = {
   takenAt: null,
   title: '',
   artist: '',
+  artistInstagram: '',
   neighborhood: '',
   notes: '',
 };
@@ -618,6 +620,10 @@ export function UploadModal({
       formData.append('longitude', String(draft.longitude));
       if (draft.title.trim()) formData.append('title', draft.title.trim());
       if (draft.artist.trim()) formData.append('artist', draft.artist.trim());
+      const normalizedIg = normalizeInstagramHandle(draft.artistInstagram);
+      if (normalizedIg) {
+        formData.append('artistInstagram', normalizedIg);
+      }
       if (draft.neighborhood.trim()) {
         formData.append('neighborhood', draft.neighborhood.trim());
       }
@@ -663,6 +669,7 @@ export function UploadModal({
           longitude: draft.longitude,
           title: draft.title.trim() || null,
           artist: draft.artist.trim() || null,
+          artistInstagram: normalizeInstagramHandle(draft.artistInstagram),
           neighborhood: draft.neighborhood.trim() || null,
           notes: draft.notes.trim() || null,
           takenAt: draft.takenAt ?? nowIso,
@@ -955,24 +962,45 @@ export function UploadModal({
               </label>
             </div>
 
-            <label className="block space-y-1">
-              <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                Neighborhood (optional)
-              </span>
-              <input
-                type="text"
-                maxLength={80}
-                value={draft.neighborhood}
-                onChange={(event) =>
-                  onUpdateDraft((prev) => ({
-                    ...prev,
-                    neighborhood: event.target.value,
-                  }))
-                }
-                placeholder="e.g. East 6th, South Congress"
-                className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
-              />
-            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+                  Artist Instagram (optional)
+                </span>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={draft.artistInstagram}
+                  onChange={(event) =>
+                    onUpdateDraft((prev) => ({
+                      ...prev,
+                      artistInstagram: event.target.value,
+                    }))
+                  }
+                  placeholder="@handle or URL"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+                  Neighborhood (optional)
+                </span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={draft.neighborhood}
+                  onChange={(event) =>
+                    onUpdateDraft((prev) => ({
+                      ...prev,
+                      neighborhood: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. East 6th, South Congress"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                />
+              </label>
+            </div>
 
             <label className="block space-y-1">
               <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">

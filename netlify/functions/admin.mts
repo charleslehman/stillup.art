@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDeployStore, getStore } from '@netlify/blobs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { INITIAL_SPOTS } from '../../src/data/initialSpots';
+import { normalizeInstagramHandle } from '../../src/format';
 import type { Spot } from '../../src/types';
 
 export const config = {
@@ -148,6 +149,7 @@ interface SpotRow {
   longitude: number;
   title: string | null;
   artist: string | null;
+  artist_instagram?: string | null;
   notes: string | null;
   neighborhood: string | null;
   taken_at: string | null;
@@ -166,6 +168,7 @@ function rowToSpot(row: SpotRow): Spot {
     longitude: row.longitude,
     title: row.title,
     artist: row.artist,
+    artistInstagram: row.artist_instagram ?? null,
     notes: row.notes,
     neighborhood: row.neighborhood,
     takenAt: row.taken_at,
@@ -182,6 +185,7 @@ interface PatchPayload {
   newId?: string;
   title?: string | null;
   artist?: string | null;
+  artistInstagram?: string | null;
   notes?: string | null;
   neighborhood?: string | null;
   latitude?: number;
@@ -277,6 +281,22 @@ export default async function handler(
 
     const nextTitle = sanitizeNullableText(body.title, 120);
     const nextArtist = sanitizeNullableText(body.artist, 80);
+    const rawInstagram = sanitizeNullableText(body.artistInstagram, 120);
+    let nextArtistInstagram: string | null | undefined = undefined;
+    if (rawInstagram !== undefined) {
+      if (rawInstagram === null) {
+        nextArtistInstagram = null;
+      } else {
+        const normalized = normalizeInstagramHandle(rawInstagram);
+        if (!normalized) {
+          return jsonResponse(
+            { error: 'Enter a valid Instagram handle (e.g. @artist) or profile URL.' },
+            400
+          );
+        }
+        nextArtistInstagram = normalized;
+      }
+    }
     const nextNotes = sanitizeNullableText(body.notes, 500);
     const nextNeighborhood = sanitizeNullableText(body.neighborhood, 80);
     const nowIso = new Date().toISOString();
@@ -297,6 +317,9 @@ export default async function handler(
         const patch: Record<string, unknown> = {};
         if (nextTitle !== undefined) patch.title = nextTitle;
         if (nextArtist !== undefined) patch.artist = nextArtist;
+        if (nextArtistInstagram !== undefined) {
+          patch.artist_instagram = nextArtistInstagram;
+        }
         if (nextNotes !== undefined) patch.notes = nextNotes;
         if (nextNeighborhood !== undefined) patch.neighborhood = nextNeighborhood;
         if (nextLat !== undefined && nextLng !== undefined) {
@@ -401,6 +424,10 @@ export default async function handler(
         imageUrl: finalImageUrl,
         title: nextTitle !== undefined ? nextTitle : current.title,
         artist: nextArtist !== undefined ? nextArtist : current.artist,
+        artistInstagram:
+          nextArtistInstagram !== undefined
+            ? nextArtistInstagram
+            : current.artistInstagram ?? null,
         notes: nextNotes !== undefined ? nextNotes : current.notes,
         neighborhood:
           nextNeighborhood !== undefined

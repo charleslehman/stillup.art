@@ -38,6 +38,7 @@ export interface AdminUpdatePayload {
   newId?: string;
   title?: string | null;
   artist?: string | null;
+  artistInstagram?: string | null;
   notes?: string | null;
   neighborhood?: string | null;
   latitude?: number;
@@ -113,6 +114,10 @@ export async function updateSpotAsAdmin(
         id: payload.newId?.trim() || fallbackSpot.id,
         title: payload.title !== undefined ? payload.title : fallbackSpot.title,
         artist: payload.artist !== undefined ? payload.artist : fallbackSpot.artist,
+        artistInstagram:
+          payload.artistInstagram !== undefined
+            ? payload.artistInstagram
+            : fallbackSpot.artistInstagram ?? null,
         notes: payload.notes !== undefined ? payload.notes : fallbackSpot.notes,
         neighborhood:
           payload.neighborhood !== undefined

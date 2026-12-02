@@ -252,10 +252,14 @@ export async function renderInstagramStoryBlob(
     cursorY += 58;
   }
 
-  if (spot.artist) {
+  const artistParts = [
+    spot.artist,
+    spot.artistInstagram ? `@${spot.artistInstagram}` : null,
+  ].filter(Boolean);
+  if (artistParts.length > 0) {
     ctx.fillStyle = palette.muted;
     ctx.font = `400 32px ${sans}`;
-    const artistLines = wrapLines(ctx, spot.artist, contentW, 1);
+    const artistLines = wrapLines(ctx, artistParts.join('  ·  '), contentW, 1);
     ctx.fillText(artistLines[0], padX, cursorY + 2);
     cursorY += 48;
   }

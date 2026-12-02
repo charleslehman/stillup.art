@@ -14,6 +14,7 @@ export interface Spot {
   longitude: number;
   title: string | null;
   artist: string | null;
+  artistInstagram?: string | null;
   notes: string | null;
   neighborhood: string | null;
   takenAt: string | null;

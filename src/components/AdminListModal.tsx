@@ -58,6 +58,7 @@ export function AdminListModal({
         spot.id,
         spot.title,
         spot.artist,
+        spot.artistInstagram ? `@${spot.artistInstagram}` : null,
         spot.neighborhood,
         spot.notes,
       ]
@@ -215,6 +216,14 @@ export function AdminListModal({
                         <>
                           <span>·</span>
                           <span className="truncate">{spot.artist}</span>
+                        </>
+                      )}
+                      {spot.artistInstagram && (
+                        <>
+                          <span>·</span>
+                          <span className="truncate">
+                            @{spot.artistInstagram}
+                          </span>
                         </>
                       )}
                       {spot.neighborhood && (

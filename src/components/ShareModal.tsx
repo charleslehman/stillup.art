@@ -35,6 +35,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [handleCopied, setHandleCopied] = useState(false);
   const [storyStatus, setStoryStatus] = useState<string | null>(null);
 
   const shareUrl = spot
@@ -63,6 +64,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
   useEffect(() => {
     if (!isOpen || !spot) return;
     setLinkCopied(false);
+    setHandleCopied(false);
     setStoryStatus(null);
     generatePreview(spot, theme);
   }, [isOpen, spot, theme, generatePreview]);
@@ -381,6 +383,40 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
               </button>
             )}
           </div>
+
+          {spot.artistInstagram && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 border border-[#E2E2DF] bg-[#F1F0EC]/60 rounded-[2px]">
+              <span className="font-mono text-[11px] text-[#666666] truncate">
+                Tag artist:{' '}
+                <span className="text-[#111111]">@{spot.artistInstagram}</span>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextToClipboard(
+                    `@${spot.artistInstagram}`
+                  );
+                  if (ok) {
+                    setHandleCopied(true);
+                    window.setTimeout(() => setHandleCopied(false), 2000);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.04em] text-[#111111] cursor-pointer shrink-0"
+              >
+                {handleCopied ? (
+                  <>
+                    <Check className="w-3 h-3" strokeWidth={1.5} />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" strokeWidth={1.5} />
+                    <span>Copy @</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
 
           {storyStatus ? (
             <p className="text-[11px] leading-relaxed text-[#111111]">

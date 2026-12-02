@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Instagram,
   MapPin,
   Maximize2,
   Pencil,
@@ -19,6 +20,8 @@ import {
   formatCoordinates,
   formatExactDate,
   formatRelativeTime,
+  getInstagramProfileUrl,
+  normalizeInstagramHandle,
 } from '../format';
 import type { Spot } from '../types';
 import { ShareModal } from './ShareModal';
@@ -101,6 +104,7 @@ export function SpotDrawer({
   const [adminError, setAdminError] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
+  const [editInstagram, setEditInstagram] = useState('');
   const [editNeighborhood, setEditNeighborhood] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editSlug, setEditSlug] = useState('');
@@ -443,6 +447,7 @@ export function SpotDrawer({
   const openEditForm = () => {
     setEditTitle(spot.title ?? '');
     setEditArtist(spot.artist ?? '');
+    setEditInstagram(spot.artistInstagram ? `@${spot.artistInstagram}` : '');
     setEditNeighborhood(spot.neighborhood ?? '');
     setEditNotes(spot.notes ?? '');
     setEditSlug(spot.id);
@@ -472,6 +477,18 @@ export function SpotDrawer({
       return;
     }
 
+    const rawIg = editInstagram.trim();
+    let normalizedIg: string | null = null;
+    if (rawIg) {
+      normalizedIg = normalizeInstagramHandle(rawIg);
+      if (!normalizedIg) {
+        setAdminError(
+          'Enter a valid Instagram handle (e.g. @artist) or profile URL.'
+        );
+        return;
+      }
+    }
+
     setAdminError(null);
     setAdminBusy(true);
     const result = await onAdminSave({
@@ -479,6 +496,7 @@ export function SpotDrawer({
       newId: editSlug.trim() !== spot.id ? editSlug.trim() : undefined,
       title: editTitle.trim() || null,
       artist: editArtist.trim() || null,
+      artistInstagram: normalizedIg,
       neighborhood: editNeighborhood.trim() || null,
       notes: editNotes.trim() || null,
       latitude: Number(latNum.toFixed(6)),
@@ -709,17 +727,31 @@ export function SpotDrawer({
                 </div>
                 <div>
                   <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
-                    Neighborhood
+                    Instagram
                   </label>
                   <input
                     type="text"
-                    maxLength={80}
-                    value={editNeighborhood}
-                    onChange={(e) => setEditNeighborhood(e.target.value)}
-                    placeholder="e.g. East 6th"
+                    maxLength={120}
+                    value={editInstagram}
+                    onChange={(e) => setEditInstagram(e.target.value)}
+                    placeholder="@handle or URL"
                     className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111]"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  Neighborhood
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={editNeighborhood}
+                  onChange={(e) => setEditNeighborhood(e.target.value)}
+                  placeholder="e.g. East 6th"
+                  className="w-full px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111]"
+                />
               </div>
 
               <div>
@@ -863,12 +895,35 @@ export function SpotDrawer({
           </div>
 
           <div className="p-5 space-y-4">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <h1 className="text-[18px] font-medium tracking-[-0.015em] text-[#111111] leading-snug">
                 {spot.title || 'Untitled Piece'}
               </h1>
-              {spot.artist && (
-                <p className="text-[13px] text-[#666666]">{spot.artist}</p>
+              {(spot.artist || spot.artistInstagram) && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#666666]">
+                  {spot.artist && <span>{spot.artist}</span>}
+                  {spot.artist && spot.artistInstagram && (
+                    <span className="text-[#E2E2DF]">/</span>
+                  )}
+                  {spot.artistInstagram && (
+                    <a
+                      href={getInstagramProfileUrl(spot.artistInstagram)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        trackEvent('stillup-artist-instagram', {
+                          id: spot.id,
+                          handle: spot.artistInstagram || '',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 font-mono text-[12px] text-[#111111] hover:underline"
+                    >
+                      <Instagram className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>@{spot.artistInstagram}</span>
+                      <ArrowUpRight className="w-3 h-3 text-[#666666]" strokeWidth={1.5} />
+                    </a>
+                  )}
+                </div>
               )}
             </div>
 
