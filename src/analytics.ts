@@ -1,6 +1,8 @@
 export type StillUpEventName =
   | 'stillup-spot-open'
   | 'stillup-filter'
+  | 'stillup-artist-filter'
+  | 'stillup-nearby-step'
   | 'stillup-cluster-click'
   | 'stillup-locate-me'
   | 'stillup-lightbox-open'

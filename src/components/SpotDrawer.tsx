@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Instagram,
   MapPin,
@@ -30,6 +32,15 @@ interface SpotDrawerProps {
   spot: Spot | null;
   onClose: () => void;
   onSpotUpdated?: (spot: Spot, previousId?: string) => void;
+  onFilterByArtist?: (artist: string) => void;
+  activeArtistFilter?: string | null;
+  browsePosition?: {
+    index: number;
+    total: number;
+    nextDistanceLabel?: string;
+  } | null;
+  onBrowsePrev?: () => void;
+  onBrowseNext?: () => void;
   isAdmin?: boolean;
   onAdminSave?: (
     payload: AdminUpdatePayload
@@ -84,6 +95,11 @@ export function SpotDrawer({
   spot,
   onClose,
   onSpotUpdated,
+  onFilterByArtist,
+  activeArtistFilter,
+  browsePosition,
+  onBrowsePrev,
+  onBrowseNext,
   isAdmin = false,
   onAdminSave,
   onAdminMovePin,
@@ -96,6 +112,7 @@ export function SpotDrawer({
   const [votingStatus, setVotingStatus] = useState<VoteChoice | null>(null);
   const [voteError, setVoteError] = useState<string | null>(null);
   const lightboxZoomTrackedRef = useRef(false);
+  const photoSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   // Admin inline edit & delete state
   const [editing, setEditing] = useState(false);
@@ -155,8 +172,12 @@ export function SpotDrawer({
     setConfirmingDelete(false);
     setAdminBusy(false);
     setAdminError(null);
-    closeLightbox();
-  }, [spot?.id, closeLightbox]);
+    if (!spot?.id) {
+      closeLightbox();
+    } else {
+      resetView();
+    }
+  }, [spot?.id, closeLightbox, resetView]);
 
   const stepZoom = useCallback((delta: number) => {
     setZoom((prev) => {
@@ -195,6 +216,30 @@ export function SpotDrawer({
         return;
       }
 
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      const isTyping =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (
+        !isTyping &&
+        !shareOpen &&
+        !editing &&
+        zoom <= 1 &&
+        browsePosition &&
+        browsePosition.total > 1
+      ) {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          onBrowsePrev?.();
+          return;
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          onBrowseNext?.();
+          return;
+        }
+      }
+
       if (!lightboxOpen) return;
 
       if (event.key === '+' || event.key === '=') {
@@ -211,7 +256,21 @@ export function SpotDrawer({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [spot, shareOpen, lightboxOpen, editing, confirmingDelete, closeLightbox, onClose, stepZoom, resetView]);
+  }, [
+    spot,
+    shareOpen,
+    lightboxOpen,
+    editing,
+    confirmingDelete,
+    zoom,
+    browsePosition,
+    onBrowsePrev,
+    onBrowseNext,
+    closeLightbox,
+    onClose,
+    stepZoom,
+    resetView,
+  ]);
 
   if (!spot) {
     return null;
@@ -857,7 +916,29 @@ export function SpotDrawer({
               </div>
             </form>
           )}
-          <div className="relative w-full bg-[#F1F0EC] border-b border-[#E2E2DF] group">
+          <div
+            className="relative w-full bg-[#F1F0EC] border-b border-[#E2E2DF] group"
+            onTouchStart={(event) => {
+              if (event.touches.length !== 1) return;
+              photoSwipeRef.current = {
+                x: event.touches[0].clientX,
+                y: event.touches[0].clientY,
+              };
+            }}
+            onTouchEnd={(event) => {
+              const start = photoSwipeRef.current;
+              photoSwipeRef.current = null;
+              if (!start || !browsePosition || browsePosition.total <= 1) return;
+              const touch = event.changedTouches[0];
+              if (!touch) return;
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                if (dx < 0) onBrowseNext?.();
+                else onBrowsePrev?.();
+              }
+            }}
+          >
             <button
               type="button"
               onClick={openLightbox}
@@ -901,7 +982,25 @@ export function SpotDrawer({
               </h1>
               {(spot.artist || spot.artistInstagram) && (
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#666666]">
-                  {spot.artist && <span>{spot.artist}</span>}
+                  {spot.artist &&
+                    (onFilterByArtist ? (
+                      <button
+                        type="button"
+                        onClick={() => onFilterByArtist(spot.artist!)}
+                        title={`Show all pieces by ${spot.artist}`}
+                        className={`text-left hover:text-[#111111] hover:underline transition-colors cursor-pointer ${
+                          activeArtistFilter &&
+                          activeArtistFilter.toLowerCase() ===
+                            spot.artist.toLowerCase()
+                            ? 'text-[#111111] underline'
+                            : ''
+                        }`}
+                      >
+                        {spot.artist}
+                      </button>
+                    ) : (
+                      <span>{spot.artist}</span>
+                    ))}
                   {spot.artist && spot.artistInstagram && (
                     <span className="text-[#E2E2DF]">/</span>
                   )}
@@ -1071,6 +1170,40 @@ export function SpotDrawer({
             </div>
           </div>
         </div>
+
+        {/* Nearby Piece Navigation Bar */}
+        {browsePosition && browsePosition.total > 1 && (
+          <div className="px-4 py-2.5 border-t border-[#E2E2DF] bg-[#FAF9F6] shrink-0 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onBrowsePrev}
+              aria-label="Previous nearby piece"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[11px] text-[#111111] transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>Prev</span>
+            </button>
+
+            <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] tabular-nums truncate text-center">
+              <span>
+                {browsePosition.index + 1} / {browsePosition.total}
+              </span>
+              {browsePosition.nextDistanceLabel && (
+                <span> · Next {browsePosition.nextDistanceLabel}</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onBrowseNext}
+              aria-label="Next nearby piece"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[11px] text-[#111111] transition-colors cursor-pointer"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Full-Screen Gallery Lightbox with Click/Scroll Zoom & Drag Pan */}
@@ -1099,6 +1232,27 @@ export function SpotDrawer({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {browsePosition && browsePosition.total > 1 && (
+                <div className="inline-flex items-center border border-[#FAF9F6]/20 rounded-[2px] divide-x divide-[#FAF9F6]/20">
+                  <button
+                    type="button"
+                    onClick={onBrowsePrev}
+                    aria-label="Previous nearby piece"
+                    className="w-8 h-8 inline-flex items-center justify-center text-[#FAF9F6] hover:bg-[#FAF9F6]/10 transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBrowseNext}
+                    aria-label="Next nearby piece"
+                    className="w-8 h-8 inline-flex items-center justify-center text-[#FAF9F6] hover:bg-[#FAF9F6]/10 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={openShareModal}

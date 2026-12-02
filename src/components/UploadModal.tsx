@@ -141,6 +141,88 @@ export function UploadModal({
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [detectingNeighborhood, setDetectingNeighborhood] = useState(false);
+  const lastGeocodedCoordsRef = useRef<string | null>(null);
+  const userEditedNeighborhoodRef = useRef(false);
+
+  // Reset manual neighborhood flag when draft is cleared (new upload session)
+  useEffect(() => {
+    if (!draft.file && !draft.neighborhood) {
+      userEditedNeighborhoodRef.current = false;
+      lastGeocodedCoordsRef.current = null;
+    }
+  }, [draft.file, draft.neighborhood]);
+
+  // Auto-fill neighborhood via Nominatim reverse geocoding when coordinates lock
+  useEffect(() => {
+    if (!isOpen || draft.latitude === null || draft.longitude === null) return;
+    if (draft.neighborhood.trim() || userEditedNeighborhoodRef.current) return;
+
+    const coordKey = `${draft.latitude.toFixed(4)},${draft.longitude.toFixed(4)}`;
+    if (lastGeocodedCoordsRef.current === coordKey) return;
+    lastGeocodedCoordsRef.current = coordKey;
+
+    const controller = new AbortController();
+    setDetectingNeighborhood(true);
+
+    const params = new URLSearchParams({
+      format: 'jsonv2',
+      lat: String(draft.latitude),
+      lon: String(draft.longitude),
+      zoom: '16',
+      addressdetails: '1',
+    });
+
+    fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            address?: {
+              neighbourhood?: string;
+              suburb?: string;
+              quarter?: string;
+              city_district?: string;
+              village?: string;
+              town?: string;
+              city?: string;
+            };
+          } | null
+        ) => {
+          const addr = data?.address;
+          if (!addr) return;
+          const detected = (
+            addr.neighbourhood ||
+            addr.suburb ||
+            addr.quarter ||
+            addr.city_district ||
+            addr.village ||
+            addr.town ||
+            addr.city ||
+            ''
+          ).trim();
+
+          if (detected && !userEditedNeighborhoodRef.current) {
+            onUpdateDraftRef.current((prev) =>
+              prev.neighborhood.trim() ? prev : { ...prev, neighborhood: detected }
+            );
+          }
+        }
+      )
+      .catch(() => {
+        // Silent fallback — neighborhood stays optional
+      })
+      .finally(() => {
+        setDetectingNeighborhood(false);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isOpen, draft.latitude, draft.longitude, draft.neighborhood]);
 
   // Sync userLocation prop into ref whenever map geolocation updates
   useEffect(() => {
@@ -983,19 +1065,23 @@ export function UploadModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                  Neighborhood (optional)
+                <span className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+                  <span>Neighborhood (optional)</span>
+                  {detectingNeighborhood && (
+                    <span className="text-[#111111]">Detecting...</span>
+                  )}
                 </span>
                 <input
                   type="text"
                   maxLength={80}
                   value={draft.neighborhood}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    userEditedNeighborhoodRef.current = true;
                     onUpdateDraft((prev) => ({
                       ...prev,
                       neighborhood: event.target.value,
-                    }))
-                  }
+                    }));
+                  }}
                   placeholder="e.g. East 6th, South Congress"
                   className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
                 />

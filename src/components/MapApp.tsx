@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { List, LogOut, Plus, Shield } from 'lucide-react';
+import { Check, Link2, List, LogOut, Plus, Shield, X } from 'lucide-react';
 import {
   deleteSpotAsAdmin,
   readStoredAdminPasscode,
@@ -10,7 +10,14 @@ import {
 } from '../adminApi';
 import { trackEvent } from '../analytics';
 import { INITIAL_SPOTS } from '../data/initialSpots';
-import { formatCoordinates, getFilterCutoffDate } from '../format';
+import {
+  buildNearbyWalkOrder,
+  formatCoordinates,
+  formatDistance,
+  getFilterCutoffDate,
+  haversineMeters,
+  spotMatchesArtist,
+} from '../format';
 import type { FilterRange, Spot } from '../types';
 import { AboutModal } from './AboutModal';
 import { AdminAuthModal } from './AdminAuthModal';
@@ -28,6 +35,12 @@ function isAdminEntryUrl(): boolean {
   if (typeof window === 'undefined') return false;
   if (/^\/admin\/?$/i.test(window.location.pathname)) return true;
   return new URLSearchParams(window.location.search).has('admin');
+}
+
+function readArtistFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('artist')?.trim();
+  return raw || null;
 }
 
 function readSpotIdFromUrl(): string | null {
@@ -57,9 +70,15 @@ function readSpotIdFromUrl(): string | null {
 export function MapApp() {
   const [spots, setSpots] = useState<Spot[]>(INITIAL_SPOTS);
   const [filterRange, setFilterRange] = useState<FilterRange>('ALL');
+  const [artistFilter, setArtistFilter] = useState<string | null>(() =>
+    readArtistFromUrl()
+  );
+  const [artistLinkCopied, setArtistLinkCopied] = useState(false);
   const [selectedSpotId, setSelectedSpotId] = useState<string | null>(() =>
     readSpotIdFromUrl()
   );
+  const [browseOrder, setBrowseOrder] = useState<string[]>([]);
+  const [fitToSpots, setFitToSpots] = useState<Spot[] | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -138,17 +157,62 @@ export function MapApp() {
 
   const filteredSpots = useMemo(() => {
     const cutoff = getFilterCutoffDate(filterRange);
-    if (!cutoff) {
-      return spots;
-    }
-    const cutoffMs = cutoff.getTime();
-    return spots.filter((spot) => Date.parse(spot.createdAt) >= cutoffMs);
-  }, [spots, filterRange]);
+    const cutoffMs = cutoff ? cutoff.getTime() : null;
+    return spots.filter((spot) => {
+      if (cutoffMs !== null && Date.parse(spot.createdAt) < cutoffMs) {
+        return false;
+      }
+      if (artistFilter && !spotMatchesArtist(spot, artistFilter)) {
+        return false;
+      }
+      return true;
+    });
+  }, [spots, filterRange, artistFilter]);
+
+  const filteredSpotsRef = useRef<Spot[]>(filteredSpots);
+  filteredSpotsRef.current = filteredSpots;
 
   const selectedSpot = useMemo(
     () => spots.find((spot) => spot.id === selectedSpotId) ?? null,
     [spots, selectedSpotId]
   );
+
+  // Keep browseOrder aligned with current filteredSpots whenever filters or spots change
+  const activeBrowseIds = useMemo(() => {
+    if (!selectedSpotId) return [];
+    const allowed = new Set(filteredSpots.map((s) => s.id));
+    const kept = browseOrder.filter((id) => allowed.has(id));
+    if (kept.includes(selectedSpotId) && kept.length === allowed.size) {
+      return kept;
+    }
+    if (allowed.has(selectedSpotId)) {
+      return buildNearbyWalkOrder(filteredSpots, selectedSpotId);
+    }
+    return [];
+  }, [browseOrder, filteredSpots, selectedSpotId]);
+
+  const browsePosition = useMemo(() => {
+    if (!selectedSpot || activeBrowseIds.length <= 1) return null;
+    const index = activeBrowseIds.indexOf(selectedSpot.id);
+    if (index === -1) return null;
+    const nextId = activeBrowseIds[(index + 1) % activeBrowseIds.length];
+    const nextSpot = spots.find((s) => s.id === nextId);
+    const nextDistanceLabel = nextSpot
+      ? formatDistance(
+          haversineMeters(
+            selectedSpot.latitude,
+            selectedSpot.longitude,
+            nextSpot.latitude,
+            nextSpot.longitude
+          )
+        )
+      : undefined;
+    return {
+      index,
+      total: activeBrowseIds.length,
+      nextDistanceLabel,
+    };
+  }, [selectedSpot, activeBrowseIds, spots]);
 
   const initialFocusSpot = useMemo(() => {
     const id = readSpotIdFromUrl();
@@ -157,25 +221,42 @@ export function MapApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const syncSpotUrl = useCallback((spotId: string | null) => {
-    if (typeof window === 'undefined') return;
+  const syncUrl = useCallback(
+    (spotId: string | null, artist: string | null = artistFilter) => {
+      if (typeof window === 'undefined') return;
 
-    const targetPath = spotId ? `/${encodeURIComponent(spotId)}` : '/';
-    if (window.location.pathname === targetPath && !window.location.search) {
-      return;
-    }
+      const basePath = spotId ? `/${encodeURIComponent(spotId)}` : '/';
+      const query = artist ? `?artist=${encodeURIComponent(artist)}` : '';
+      const target = `${basePath}${query}`;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current === target) {
+        return;
+      }
 
-    window.history.pushState({ spotId }, '', targetPath);
-  }, []);
+      window.history.pushState({ spotId, artist }, '', target);
+    },
+    [artistFilter]
+  );
 
-  // Normalize legacy /?spot=<id> or /admin entry URLs cleanly in place
+  // Normalize legacy /?spot=<id> or /admin entry URLs cleanly while preserving ?artist=
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const enteringAdmin = isAdminEntryUrl();
     const id = readSpotIdFromUrl();
-    const cleanPath = id ? `/${encodeURIComponent(id)}` : '/';
-    if (window.location.pathname !== cleanPath || window.location.search) {
-      window.history.replaceState({ spotId: id }, '', cleanPath);
+    const artist = readArtistFromUrl();
+    const basePath = id ? `/${encodeURIComponent(id)}` : '/';
+    const query = artist ? `?artist=${encodeURIComponent(artist)}` : '';
+    const cleanUrl = `${basePath}${query}`;
+    if (`${window.location.pathname}${window.location.search}` !== cleanUrl) {
+      window.history.replaceState({ spotId: id, artist }, '', cleanUrl);
+    }
+    if (artist && !id) {
+      const matching = spotsRef.current.filter((s) =>
+        spotMatchesArtist(s, artist)
+      );
+      if (matching.length > 0) {
+        setFitToSpots(matching);
+      }
     }
     if (enteringAdmin) {
       if (readStoredAdminPasscode()) {
@@ -210,8 +291,9 @@ export function MapApp() {
   const handleSelectSpot = useCallback(
     (spotId: string | null) => {
       setSelectedSpotId(spotId);
-      syncSpotUrl(spotId);
+      syncUrl(spotId);
       if (spotId) {
+        setBrowseOrder(buildNearbyWalkOrder(filteredSpotsRef.current, spotId));
         const target = spotsRef.current.find((s) => s.id === spotId);
         trackEvent('stillup-spot-open', {
           id: spotId,
@@ -219,10 +301,82 @@ export function MapApp() {
           neighborhood: target?.neighborhood || 'unknown',
           source: 'map',
         });
+      } else {
+        setBrowseOrder([]);
       }
     },
-    [syncSpotUrl]
+    [syncUrl]
   );
+
+  const handleBrowseStep = useCallback(
+    (direction: -1 | 1) => {
+      if (!selectedSpotId || activeBrowseIds.length <= 1) return;
+      const idx = activeBrowseIds.indexOf(selectedSpotId);
+      if (idx === -1) return;
+      const nextIndex =
+        (idx + direction + activeBrowseIds.length) % activeBrowseIds.length;
+      const nextId = activeBrowseIds[nextIndex];
+      const nextSpot = spotsRef.current.find((s) => s.id === nextId);
+      if (!nextSpot) return;
+
+      setBrowseOrder(activeBrowseIds);
+      setSelectedSpotId(nextId);
+      syncUrl(nextId);
+      setFlyToCoords({
+        latitude: nextSpot.latitude,
+        longitude: nextSpot.longitude,
+        zoom: 15.5,
+      });
+      trackEvent('stillup-nearby-step', {
+        direction: direction > 0 ? 'next' : 'prev',
+        id: nextId,
+      });
+    },
+    [selectedSpotId, activeBrowseIds, syncUrl]
+  );
+
+  const handleFilterByArtist = useCallback(
+    (artist: string) => {
+      const cleaned = artist.trim();
+      if (!cleaned) return;
+      setArtistFilter(cleaned);
+      setArtistLinkCopied(false);
+      setFilterRange('ALL');
+      setSelectedSpotId(null);
+      setBrowseOrder([]);
+      syncUrl(null, cleaned);
+
+      const matching = spotsRef.current.filter((s) =>
+        spotMatchesArtist(s, cleaned)
+      );
+      if (matching.length > 0) {
+        setFitToSpots(matching);
+      }
+      trackEvent('stillup-artist-filter', {
+        artist: cleaned,
+        count: matching.length,
+      });
+    },
+    [syncUrl]
+  );
+
+  const handleClearArtistFilter = useCallback(() => {
+    setArtistFilter(null);
+    setArtistLinkCopied(false);
+    syncUrl(selectedSpotId, null);
+  }, [selectedSpotId, syncUrl]);
+
+  const handleCopyArtistLink = async () => {
+    if (!artistFilter) return;
+    const url = `${window.location.origin}/?artist=${encodeURIComponent(artistFilter)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setArtistLinkCopied(true);
+      window.setTimeout(() => setArtistLinkCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const handleFilterChange = useCallback((nextRange: FilterRange) => {
     setFilterRange(nextRange);
@@ -238,6 +392,7 @@ export function MapApp() {
   useEffect(() => {
     const handlePopState = () => {
       setSelectedSpotId(readSpotIdFromUrl());
+      setArtistFilter(readArtistFromUrl());
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -317,7 +472,7 @@ export function MapApp() {
       setMovingSpot(null);
       setIsPickingLocation(false);
       setSelectedSpotId(moved.id);
-      syncSpotUrl(moved.id);
+      syncUrl(moved.id);
       setFlyToCoords({
         latitude: moved.latitude,
         longitude: moved.longitude,
@@ -345,7 +500,7 @@ export function MapApp() {
       setIsPickingLocation(false);
       setAdminNotice(null);
       setSelectedSpotId(targetId);
-      syncSpotUrl(targetId);
+      syncUrl(targetId);
       return;
     }
     setIsPickingLocation(false);
@@ -374,10 +529,10 @@ export function MapApp() {
       );
       if (previousId && previousId !== updated.id) {
         setSelectedSpotId((curr) => (curr === previousId ? updated.id : curr));
-        syncSpotUrl(updated.id);
+        syncUrl(updated.id);
       }
     },
-    [syncSpotUrl]
+    [syncUrl]
   );
 
   const handleAdminAuthenticated = useCallback((passcode: string) => {
@@ -456,14 +611,14 @@ export function MapApp() {
       setSpots((prev) => prev.filter((item) => item.id !== spotId));
       setSelectedSpotId((curr) => {
         if (curr === spotId) {
-          syncSpotUrl(null);
+          syncUrl(null);
           return null;
         }
         return curr;
       });
       return { ok: true };
     },
-    [adminPasscode, syncSpotUrl]
+    [adminPasscode, syncUrl]
   );
 
   const handleAdminStartMovePin = useCallback((spot: Spot) => {
@@ -493,6 +648,10 @@ export function MapApp() {
     setFlyToCoords(null);
   }, []);
 
+  const handleFitToSpotsComplete = useCallback(() => {
+    setFitToSpots(null);
+  }, []);
+
   const origin =
     typeof window !== 'undefined'
       ? window.location.origin
@@ -511,7 +670,9 @@ export function MapApp() {
                 selectedSpot.longitude
               )}`
       } | Still Up`
-    : 'Still Up';
+    : artistFilter
+      ? `${artistFilter} | Still Up`
+      : 'Still Up';
 
   const pageDescription = selectedSpot
     ? `${
@@ -593,6 +754,8 @@ export function MapApp() {
           onCancelPicking={handleCancelPicking}
           flyToCoords={flyToCoords}
           onFlyToComplete={handleFlyToComplete}
+          fitToSpots={fitToSpots}
+          onFitToSpotsComplete={handleFitToSpotsComplete}
           onUserLocation={setUserLocation}
           drawerOpen={Boolean(selectedSpot) && !movingSpot}
         />
@@ -607,12 +770,45 @@ export function MapApp() {
         )}
 
         {!isPickingLocation && (
-          <div className="fixed z-20 top-3 left-3 sm:top-4 sm:left-4">
+          <div className="fixed z-20 top-3 left-3 sm:top-4 sm:left-4 flex flex-col items-start gap-1.5">
             <TimeFilter
               value={filterRange}
               onChange={handleFilterChange}
               spotCount={filteredSpots.length}
             />
+
+            {artistFilter && (
+              <div className="inline-flex items-center bg-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#E2E2DF] font-mono text-[10px] leading-none uppercase tracking-[0.06em]">
+                <span className="px-2.5 py-2 text-[#111111] max-w-[180px] truncate">
+                  Artist: {artistFilter}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyArtistLink}
+                  title="Copy artist filter link"
+                  aria-label="Copy artist filter link"
+                  className="inline-flex items-center gap-1 px-2 py-2 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  {artistLinkCopied ? (
+                    <>
+                      <Check className="w-3 h-3" strokeWidth={1.5} />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <Link2 className="w-3 h-3" strokeWidth={1.5} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearArtistFilter}
+                  title="Clear artist filter"
+                  aria-label="Clear artist filter"
+                  className="inline-flex items-center justify-center px-2 py-2 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  <X className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -680,6 +876,11 @@ export function MapApp() {
           spot={movingSpot ? null : selectedSpot}
           onClose={() => handleSelectSpot(null)}
           onSpotUpdated={handleSpotUpdated}
+          onFilterByArtist={handleFilterByArtist}
+          activeArtistFilter={artistFilter}
+          browsePosition={browsePosition}
+          onBrowsePrev={() => handleBrowseStep(-1)}
+          onBrowseNext={() => handleBrowseStep(1)}
           isAdmin={isAdmin}
           onAdminSave={handleAdminSave}
           onAdminMovePin={handleAdminStartMovePin}

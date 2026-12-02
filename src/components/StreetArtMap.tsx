@@ -37,6 +37,8 @@ interface StreetArtMapProps {
   onCancelPicking: () => void;
   flyToCoords: { latitude: number; longitude: number; zoom?: number } | null;
   onFlyToComplete: () => void;
+  fitToSpots?: Spot[] | null;
+  onFitToSpotsComplete?: () => void;
   onUserLocation?: (coords: { latitude: number; longitude: number }) => void;
   drawerOpen: boolean;
 }
@@ -94,6 +96,8 @@ export function StreetArtMap({
   onCancelPicking,
   flyToCoords,
   onFlyToComplete,
+  fitToSpots,
+  onFitToSpotsComplete,
   onUserLocation,
   drawerOpen,
 }: StreetArtMapProps) {
@@ -513,6 +517,30 @@ export function StreetArtMap({
     });
     onFlyToComplete();
   }, [flyToCoords, onFlyToComplete]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !fitToSpots || fitToSpots.length === 0) return;
+
+    if (fitToSpots.length === 1) {
+      map.flyTo({
+        center: [fitToSpots[0].longitude, fitToSpots[0].latitude],
+        zoom: 15.2,
+        duration: 750,
+      });
+    } else {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const s of fitToSpots) {
+        bounds.extend([s.longitude, s.latitude]);
+      }
+      map.fitBounds(bounds, {
+        padding: { top: 96, bottom: 96, left: 72, right: 72 },
+        maxZoom: 15.5,
+        duration: 750,
+      });
+    }
+    onFitToSpotsComplete?.();
+  }, [fitToSpots, onFitToSpotsComplete]);
 
   const handleZoomIn = () => {
     mapRef.current?.zoomIn({ duration: 250 });
