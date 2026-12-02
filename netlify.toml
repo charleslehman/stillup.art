@@ -1,0 +1,43 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# Dynamic Open Graph previews for direct piece links (https://stillup.art/<slug>)
+[[edge_functions]]
+  path = "/*"
+  function = "og"
+
+# Security, Geolocation, MapLibre Worker, CartoDB Positron, Nominatim, and Umami CSP headers
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
+    Permissions-Policy = "camera=(self), microphone=(), geolocation=(self), interest-cohort=()"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'unsafe-inline' blob: https://cloud.umami.is; worker-src 'self' blob:; child-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https://*.cartocdn.com https://*.supabase.co data: blob:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' blob: data: https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.cartocdn.com https://nominatim.openstreetmap.org https://*.supabase.co; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/archive/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Redirect www.stillup.art -> stillup.art
+[[redirects]]
+  from = "https://www.stillup.art/*"
+  to = "https://stillup.art/:splat"
+  status = 301
+  force = true
+
+# SPA routing for clean root piece URLs (https://stillup.art/<slug>).
+# Static files (assets, archive photos, maplibre-gl-worker.mjs) and Netlify Functions win over non-forced redirects.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

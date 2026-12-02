@@ -1,0 +1,70 @@
+@import 'maplibre-gl/dist/maplibre-gl.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #FAF9F6;
+  color: #111111;
+  overflow: hidden;
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+.font-mono {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Restrained editorial styling for MapLibre attribution */
+.maplibregl-ctrl-attrib {
+  background-color: #FAF9F6 !important;
+  color: #666666 !important;
+  border-top: 1px solid #E2E2DF !important;
+  border-left: 1px solid #E2E2DF !important;
+  border-radius: 0 !important;
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace !important;
+  font-size: 10px !important;
+  line-height: 16px !important;
+  padding: 2px 6px !important;
+  margin: 0 !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #666666 !important;
+  text-decoration: none !important;
+}
+
+.maplibregl-ctrl-attrib a:hover {
+  color: #111111 !important;
+  text-decoration: underline !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  min-width: 24px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  border: 1px solid #E2E2DF !important;
+  border-radius: 2px !important;
+  margin: 0 12px 12px 0 !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact-show {
+  padding: 2px 28px 2px 8px !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  background-color: #FAF9F6 !important;
+  border-radius: 0 !important;
+  width: 24px !important;
+  height: 24px !important;
+}
+
+.maplibregl-canvas:focus {
+  outline: none;
+}
