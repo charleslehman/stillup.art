@@ -21,6 +21,7 @@ import {
   formatRelativeTime,
 } from '../format';
 import type { Spot } from '../types';
+import { ShareModal } from './ShareModal';
 
 interface SpotDrawerProps {
   spot: Spot | null;
@@ -85,7 +86,7 @@ export function SpotDrawer({
   onAdminMovePin,
   onAdminDelete,
 }: SpotDrawerProps) {
-  const [shareCopied, setShareCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [coordsCopied, setCoordsCopied] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [userVote, setUserVote] = useState<VoteChoice | null>(null);
@@ -141,7 +142,7 @@ export function SpotDrawer({
   }, [resetView]);
 
   useEffect(() => {
-    setShareCopied(false);
+    setShareOpen(false);
     setCoordsCopied(false);
     setVoteError(null);
     setVotingStatus(null);
@@ -171,7 +172,10 @@ export function SpotDrawer({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (lightboxOpen) {
+        if (shareOpen) {
+          event.stopPropagation();
+          setShareOpen(false);
+        } else if (lightboxOpen) {
           event.stopPropagation();
           closeLightbox();
         } else if (editing) {
@@ -203,17 +207,11 @@ export function SpotDrawer({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [spot, lightboxOpen, editing, confirmingDelete, closeLightbox, onClose, stepZoom, resetView]);
+  }, [spot, shareOpen, lightboxOpen, editing, confirmingDelete, closeLightbox, onClose, stepZoom, resetView]);
 
   if (!spot) {
     return null;
   }
-
-  const canNativeShare =
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
-
-  const getShareUrl = () =>
-    `${window.location.origin}/${encodeURIComponent(spot.id)}`;
 
   const openLightbox = () => {
     setLightboxOpen(true);
@@ -232,67 +230,8 @@ export function SpotDrawer({
     });
   };
 
-  const handleCopyLink = async (surface: 'drawer' | 'lightbox' = 'drawer') => {
-    const shareUrl = getShareUrl();
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-      } else {
-        const input = document.createElement('input');
-        input.value = shareUrl;
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand('copy');
-        document.body.removeChild(input);
-      }
-      setShareCopied(true);
-      trackEvent('stillup-share', {
-        id: spot.id,
-        title: spot.title || 'Untitled',
-        method: 'copy-link',
-        surface,
-      });
-      window.setTimeout(() => setShareCopied(false), 2000);
-    } catch {
-      // Ignore clipboard failure
-    }
-  };
-
-  const handleShare = async (surface: 'drawer' | 'lightbox' = 'drawer') => {
-    const shareUrl = getShareUrl();
-    const shareTitle = spot.title
-      ? spot.artist
-        ? `${spot.title} — ${spot.artist}`
-        : spot.title
-      : spot.neighborhood
-        ? `Still Up in ${spot.neighborhood}`
-        : 'Still Up';
-    const shareText = spot.neighborhood
-      ? `${shareTitle} (${spot.neighborhood})`
-      : shareTitle;
-
-    if (canNativeShare) {
-      try {
-        await navigator.share({
-          title: shareTitle,
-          text: shareText,
-          url: shareUrl,
-        });
-        trackEvent('stillup-share', {
-          id: spot.id,
-          title: spot.title || 'Untitled',
-          method: 'native',
-          surface,
-        });
-        return;
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          return;
-        }
-      }
-    }
-
-    await handleCopyLink(surface);
+  const openShareModal = () => {
+    setShareOpen(true);
   };
 
   const handleCopyCoords = async () => {
@@ -619,20 +558,11 @@ export function SpotDrawer({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleShare('drawer')}
+              onClick={openShareModal}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
             >
-              {!canNativeShare && shareCopied ? (
-                <>
-                  <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span className="font-mono text-[11px]">COPIED</span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>Share</span>
-                </>
-              )}
+              <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>Share</span>
             </button>
 
             <button
@@ -1116,21 +1046,12 @@ export function SpotDrawer({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => handleShare('lightbox')}
-                aria-label="Share direct link"
+                onClick={openShareModal}
+                aria-label="Share piece"
                 className="inline-flex items-center gap-1.5 px-2.5 h-8 border border-[#FAF9F6]/20 rounded-[2px] text-[12px] text-[#FAF9F6] hover:border-[#FAF9F6] transition-colors cursor-pointer"
               >
-                {!canNativeShare && shareCopied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span className="font-mono text-[11px]">COPIED</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span className="hidden sm:inline">Share</span>
-                  </>
-                )}
+                <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Share</span>
               </button>
 
               <div className="inline-flex items-center border border-[#FAF9F6]/20 rounded-[2px] divide-x divide-[#FAF9F6]/20">
@@ -1220,6 +1141,12 @@ export function SpotDrawer({
           </div>
         </div>
       )}
+
+      <ShareModal
+        spot={spot}
+        isOpen={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
     </>
   );
 }
