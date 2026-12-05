@@ -23,6 +23,12 @@ export interface Spot {
   stillThereCount?: number;
   goneCount?: number;
   lastGoneAt?: string | null;
+  /** Artist credit confirmed by the automatic lookup or by an admin. */
+  artistVerified?: boolean;
+  /** Page the credit rests on, when there is one. */
+  artistSourceUrl?: string | null;
+  /** When the automatic artist lookup last ran for this piece. */
+  artistLookupAt?: string | null;
 }
 
 export function isFilterRange(value: string | null): value is FilterRange {

@@ -45,6 +45,7 @@ export interface AdminUpdatePayload {
   longitude?: number;
   markVerifiedNow?: boolean;
   resetVotes?: boolean;
+  artistVerified?: boolean;
 }
 
 export async function verifyAdminPasscode(
@@ -126,6 +127,9 @@ export async function updateSpotAsAdmin(
         latitude: payload.latitude ?? fallbackSpot.latitude,
         longitude: payload.longitude ?? fallbackSpot.longitude,
       };
+      if (payload.artistVerified !== undefined) {
+        updated.artistVerified = payload.artistVerified && Boolean(updated.artist);
+      }
       if (payload.resetVotes) {
         updated.stillThereCount = 0;
         updated.goneCount = 0;

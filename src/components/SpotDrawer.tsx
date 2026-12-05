@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  BadgeCheck,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -121,6 +122,7 @@ export function SpotDrawer({
   const [adminError, setAdminError] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
+  const [editArtistVerified, setEditArtistVerified] = useState(false);
   const [editInstagram, setEditInstagram] = useState('');
   const [editNeighborhood, setEditNeighborhood] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -506,6 +508,7 @@ export function SpotDrawer({
   const openEditForm = () => {
     setEditTitle(spot.title ?? '');
     setEditArtist(spot.artist ?? '');
+    setEditArtistVerified(Boolean(spot.artistVerified));
     setEditInstagram(spot.artistInstagram ? `@${spot.artistInstagram}` : '');
     setEditNeighborhood(spot.neighborhood ?? '');
     setEditNotes(spot.notes ?? '');
@@ -556,6 +559,7 @@ export function SpotDrawer({
       title: editTitle.trim() || null,
       artist: editArtist.trim() || null,
       artistInstagram: normalizedIg,
+      artistVerified: editArtistVerified,
       neighborhood: editNeighborhood.trim() || null,
       notes: editNotes.trim() || null,
       latitude: Number(latNum.toFixed(6)),
@@ -799,6 +803,16 @@ export function SpotDrawer({
                 </div>
               </div>
 
+              <label className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editArtistVerified}
+                  onChange={(e) => setEditArtistVerified(e.target.checked)}
+                  className="accent-[#111111]"
+                />
+                <span>Artist verified</span>
+              </label>
+
               <div>
                 <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                   Neighborhood
@@ -1000,6 +1014,29 @@ export function SpotDrawer({
                       </button>
                     ) : (
                       <span>{spot.artist}</span>
+                    ))}
+                  {spot.artist &&
+                    spot.artistVerified &&
+                    (spot.artistSourceUrl ? (
+                      <a
+                        href={spot.artistSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Artist verified · view source"
+                        aria-label="Artist verified, view source"
+                        className="-ml-1.5 inline-flex text-[#111111] hover:text-[#666666] transition-colors"
+                      >
+                        <BadgeCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </a>
+                    ) : (
+                      <span
+                        title="Artist verified"
+                        aria-label="Artist verified"
+                        role="img"
+                        className="-ml-1.5 inline-flex text-[#111111]"
+                      >
+                        <BadgeCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </span>
                     ))}
                   {spot.artist && spot.artistInstagram && (
                     <span className="text-[#E2E2DF]">/</span>

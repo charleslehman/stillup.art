@@ -512,6 +512,19 @@ export default async function handler(
       const updated = [newSpot, ...existing].slice(0, 500);
       await store.setJSON(BLOB_INDEX_KEY, updated);
 
+      // Kick off the background artist lookup. It answers 202 at once and
+      // fills in title / artist / Instagram later if it finds them.
+      if (!title || !artist || !artistInstagram) {
+        await fetch(new URL('/.netlify/functions/identify-background', req.url), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+          signal: AbortSignal.timeout(4000),
+        }).catch((error) => {
+          console.warn('[POST /api/spots] Could not start artist lookup:', error);
+        });
+      }
+
       return jsonResponse({ spot: newSpot, mode: 'blobs' }, 201);
     } catch (error) {
       console.error('[POST /api/spots]', error);

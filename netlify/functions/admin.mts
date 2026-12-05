@@ -192,6 +192,7 @@ interface PatchPayload {
   longitude?: number;
   markVerifiedNow?: boolean;
   resetVotes?: boolean;
+  artistVerified?: boolean;
 }
 
 export default async function handler(
@@ -447,6 +448,14 @@ export default async function handler(
       if (body.markVerifiedNow) {
         updatedSpot.lastVerifiedAt = nowIso;
         updatedSpot.lastGoneAt = null;
+      }
+
+      if (typeof body.artistVerified === 'boolean') {
+        updatedSpot.artistVerified =
+          body.artistVerified && Boolean(updatedSpot.artist);
+        if (!updatedSpot.artistVerified) {
+          updatedSpot.artistSourceUrl = null;
+        }
       }
 
       list[idx] = updatedSpot;
