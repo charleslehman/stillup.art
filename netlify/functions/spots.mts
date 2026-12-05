@@ -10,6 +10,7 @@ import {
   type FilterRange,
   type Spot,
 } from '../../src/types';
+import { notifyNewSpot } from '../lib/notifyNewSpot';
 
 export const config = {
   path: '/api/spots',
@@ -267,7 +268,7 @@ function jsonResponse(
 
 export default async function handler(
   req: Request,
-  context: { ip?: string }
+  context: { ip?: string; waitUntil?: (promise: Promise<unknown>) => void }
 ): Promise<Response> {
   const url = new URL(req.url);
   const { publicClient, adminClient } = getSupabaseClients();
@@ -518,6 +519,14 @@ export default async function handler(
 
       const updated = [newSpot, ...existing].slice(0, 500);
       await store.setJSON(BLOB_INDEX_KEY, updated);
+
+      // Email the admin. Never blocks or fails the upload.
+      const notification = notifyNewSpot(
+        newSpot,
+        process.env.URL || url.origin
+      ).catch(() => {});
+      if (context.waitUntil) context.waitUntil(notification);
+      else await notification;
 
       return jsonResponse({ spot: newSpot, mode: 'blobs' }, 201);
     } catch (error) {

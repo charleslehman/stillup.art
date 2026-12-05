@@ -330,7 +330,8 @@ export function MapApp() {
     }
     if (enteringAdmin) {
       if (readStoredAdminPasscode()) {
-        setAdminListOpen(true);
+        // A link to one piece (like the review email) opens that piece, not the list.
+        if (!id) setAdminListOpen(true);
       } else {
         setAdminAuthOpen(true);
       }

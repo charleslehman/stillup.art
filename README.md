@@ -78,3 +78,12 @@ Set `ADMIN_PASSCODE` in Netlify → **Site configuration → Environment variabl
 - **About → Admin** (mobile-friendly)
 
 Once unlocked, every piece drawer gets **Edit**, **Move pin** (interactive crosshair), and **Delete** controls, and a compact **Admin · Manage** bar appears at bottom-left for searching and bulk-managing all pieces.
+
+### Review emails
+
+New uploads are held for review. To get an email for each one, create a free [Resend](https://resend.com) account and set these in Netlify environment variables, then redeploy:
+- `RESEND_API_KEY`: from Resend → API Keys
+- `NOTIFY_EMAIL`: where alerts go. Without a verified sending domain this must be the email you signed up to Resend with.
+- `NOTIFY_FROM` (optional): e.g. `Still Up <alerts@stillup.art>` once the domain is verified in Resend.
+
+Each email shows the photo and details. **Review it** opens that piece in Admin Mode with an Approve button.
