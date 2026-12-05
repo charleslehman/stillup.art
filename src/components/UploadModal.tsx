@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Crosshair, LocateFixed, Search, Upload, X } from 'lucide-react';
+import {
+  Camera,
+  ChevronDown,
+  Crosshair,
+  LocateFixed,
+  Search,
+  Upload,
+  X,
+} from 'lucide-react';
 import { trackEvent } from '../analytics';
 import {
   compressOgThumbnail,
@@ -64,13 +72,6 @@ interface UploadModalProps {
   onUploaded: (spot: Spot) => void;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${Math.round(kb)} KB`;
-  return `${(kb / 1024).toFixed(1)} MB`;
-}
-
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -133,13 +134,13 @@ function locationSourceTag(
 ): string {
   switch (source) {
     case 'exif':
-      return 'EXIF · ';
+      return 'From photo · ';
     case 'device':
-      return 'GPS · ';
+      return 'You · ';
     case 'map':
-      return 'MAP · ';
+      return 'Pin · ';
     case 'search':
-      return 'PLACE · ';
+      return 'Address · ';
     default:
       return '';
   }
@@ -232,6 +233,8 @@ export function UploadModal({
   const [searchResults, setSearchResults] = useState<PlaceResult[]>([]);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   submittingRef.current = submitting;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [detectingNeighborhood, setDetectingNeighborhood] = useState(false);
@@ -342,6 +345,7 @@ export function UploadModal({
 
     setErrorMessage(null);
     setSearchMessage(null);
+    setSearchOpen(false);
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !submittingRef.current) {
@@ -737,6 +741,7 @@ export function UploadModal({
     setSearchResults([]);
     setSearchQuery('');
     setSearchMessage(null);
+    setSearchOpen(false);
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -750,7 +755,7 @@ export function UploadModal({
 
     if (draft.latitude === null || draft.longitude === null) {
       setErrorMessage(
-        'Location required. Search an address, use GPS, or pick the spot on the map.'
+        'Where is it? Use your location, drop a pin on the map, or search an address.'
       );
       return;
     }
@@ -848,33 +853,45 @@ export function UploadModal({
   const platform = libraryPlatform();
   const phoneLeftLocationOff =
     !hasCoords && draft.file && draft.exifStatus === 'gps_stripped';
+  const hasDetails = Boolean(
+    draft.title.trim() ||
+      draft.artist.trim() ||
+      draft.artistInstagram.trim() ||
+      draft.notes.trim()
+  );
+  const showDetails = detailsOpen || hasDetails;
+  const detailsSummary =
+    [draft.title.trim(), draft.artist.trim(), draft.neighborhood.trim()]
+      .filter(Boolean)
+      .join(' · ') || 'Title, artist, notes';
+  const showSearch = searchOpen || searchResults.length > 0 || Boolean(searchQuery);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-modal-title"
-      className="fixed inset-0 z-40 bg-[#111111]/30 flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-40 bg-[#111111]/30 flex items-end sm:items-center justify-center p-0 sm:p-4 stillup-fade-in"
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
         }
       }}
     >
-      <div className="w-full max-w-[460px] max-h-[92dvh] overflow-y-auto bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px]">
+      <div className="w-full max-w-[460px] max-h-[94dvh] overflow-y-auto overscroll-contain bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] stillup-rise-in">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E2DF]">
           <h2
             id="upload-modal-title"
-            className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#111111]"
+            className="text-[16px] font-medium tracking-[-0.01em] text-[#111111]"
           >
-            Log Piece
+            Log a piece
           </h2>
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            aria-label="Close upload modal"
-            className="inline-flex items-center justify-center w-7 h-7 border border-[#E2E2DF] rounded-[2px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-50"
+            aria-label="Close"
+            className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 border border-[#E2E2DF] rounded-[2px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
@@ -910,19 +927,13 @@ export function UploadModal({
                   alt="Upload preview"
                   className="w-full max-h-[220px] object-contain mx-auto block"
                 />
-                <div className="px-3 py-2 bg-[#FAF9F6] border-t border-[#E2E2DF] flex items-center justify-between gap-2 font-mono text-[11px] text-[#666666]">
-                  <span className="tabular-nums truncate">
-                    {draft.originalSizeBytes && draft.compressedSizeBytes
-                      ? `${formatBytes(draft.originalSizeBytes)} -> ${formatBytes(
-                          draft.compressedSizeBytes
-                        )}`
-                      : 'Image ready'}
-                  </span>
+                <div className="px-3 py-2 bg-[#FAF9F6] border-t border-[#E2E2DF] flex items-center justify-between gap-2 font-mono text-[12px] text-[#666666]">
+                  <span className="truncate">Photo ready</span>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={processingFile || submitting}
-                    className="text-[#111111] underline underline-offset-2 cursor-pointer shrink-0"
+                    className="inline-flex items-center h-9 -my-1.5 px-1 text-[#111111] underline underline-offset-2 cursor-pointer shrink-0"
                   >
                     Replace
                   </button>
@@ -940,8 +951,8 @@ export function UploadModal({
                   <span className="text-[13px] text-[#111111]">
                     {processingFile ? 'Processing...' : 'Take photo'}
                   </span>
-                  <span className="font-mono text-[10px] text-[#666666]">
-                    Uses live GPS
+                  <span className="text-[12px] text-[#666666] text-center leading-snug">
+                    Pins where you&apos;re standing
                   </span>
                 </button>
 
@@ -955,10 +966,10 @@ export function UploadModal({
                   <span className="text-[13px] text-[#111111]">
                     {processingFile ? 'Processing...' : 'Choose photo'}
                   </span>
-                  <span className="font-mono text-[10px] text-[#666666] text-center leading-snug">
+                  <span className="text-[12px] text-[#666666] text-center leading-snug">
                     {platform === 'ios'
                       ? 'Turn Location on in Options'
-                      : 'Reads photo EXIF'}
+                      : 'Uses where the photo was taken'}
                   </span>
                 </button>
               </div>
@@ -967,11 +978,11 @@ export function UploadModal({
 
           <div className="border border-[#E2E2DF] rounded-[2px] p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#666666]">
+              <span className="font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
                 Location
               </span>
               {hasCoords ? (
-                <span className="font-mono text-[11px] text-[#111111] tabular-nums">
+                <span className="font-mono text-[12px] text-[#111111] tabular-nums">
                   {locationSourceTag(draft.locationSource)}
                   {formatCoordinates(draft.latitude!, draft.longitude!)}
                   {draft.locationSource === 'device' &&
@@ -981,7 +992,7 @@ export function UploadModal({
                     : ''}
                 </span>
               ) : (
-                <span className="font-mono text-[11px] text-[#666666]">
+                <span className="font-mono text-[12px] text-[#666666]">
                   {locatingDevice
                     ? 'Locating via GPS...'
                     : draft.file
@@ -996,7 +1007,7 @@ export function UploadModal({
             </div>
 
             {!hasCoords && draft.file && !locatingDevice && (
-              <p className="text-[11px] leading-snug text-[#666666]">
+              <p className="text-[12px] leading-snug text-[#666666]">
                 {phoneLeftLocationOff && platform === 'ios'
                   ? 'iPhone shares the photo without its location unless you allow it. Tap Replace, then Options, and turn Location on. To keep it on: Settings → Privacy & Security → Photos → Safari → Options → Include Location.'
                   : phoneLeftLocationOff && platform === 'android'
@@ -1007,7 +1018,8 @@ export function UploadModal({
               </p>
             )}
 
-            {/* Address / intersection search */}
+            {/* Address / intersection search, behind a button until needed */}
+            {showSearch && (
             <div className="flex items-stretch gap-1.5">
               <input
                 type="text"
@@ -1019,8 +1031,9 @@ export function UploadModal({
                     handleSearchPlace();
                   }
                 }}
-                placeholder="Search address or intersection..."
-                className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[12px] text-[#111111] placeholder:text-[#666666]/65"
+                placeholder="Address or intersection"
+                autoFocus
+                className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/65"
               />
               <button
                 type="button"
@@ -1033,9 +1046,10 @@ export function UploadModal({
                 <span>{searching ? '...' : 'Find'}</span>
               </button>
             </div>
+            )}
 
             {searchMessage && (
-              <p className="font-mono text-[11px] text-[#666666]">
+              <p className="font-mono text-[12px] text-[#666666]">
                 {searchMessage}
               </p>
             )}
@@ -1060,7 +1074,7 @@ export function UploadModal({
                 type="button"
                 onClick={onRequestMapPick}
                 disabled={submitting}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#111111] transition-colors cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-2.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer"
               >
                 <Crosshair className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>{hasCoords ? 'Adjust on map' : 'Pick on map'}</span>
@@ -1070,19 +1084,61 @@ export function UploadModal({
                 type="button"
                 onClick={handleUseDeviceLocation}
                 disabled={locatingDevice || submitting}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] transition-colors cursor-pointer disabled:opacity-50"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-2.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] transition-colors cursor-pointer disabled:opacity-50"
               >
                 <LocateFixed className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{locatingDevice ? 'Locating...' : 'Use GPS'}</span>
+                <span>{locatingDevice ? 'Locating...' : 'My location'}</span>
               </button>
+              {!showSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  disabled={submitting}
+                  aria-label="Search an address"
+                  className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span className="hidden sm:inline">Search</span>
+                </button>
+              )}
             </div>
           </div>
 
+          <div className="border border-[#E2E2DF] rounded-[2px]">
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((prev) => !prev)}
+              disabled={hasDetails}
+              aria-expanded={showDetails}
+              className="w-full flex items-center justify-between gap-3 px-3 min-h-11 text-left cursor-pointer disabled:cursor-default"
+            >
+              <span className="min-w-0">
+                <span className="block text-[14px] text-[#111111]">
+                  Add details
+                  <span className="text-[#666666]"> (optional)</span>
+                </span>
+                {!showDetails && (
+                  <span className="block text-[12px] text-[#666666] truncate">
+                    {detailsSummary}
+                  </span>
+                )}
+              </span>
+              {!hasDetails && (
+                <ChevronDown
+                  className={`w-4 h-4 text-[#666666] shrink-0 transition-transform ${
+                    showDetails ? 'rotate-180' : ''
+                  }`}
+                  strokeWidth={1.5}
+                />
+              )}
+            </button>
+            {showDetails && (
+              <div className="px-3 pb-3 stillup-fade-in">
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                  Title (optional)
+                <span className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+                  Title
                 </span>
                 <input
                   type="text"
@@ -1095,13 +1151,13 @@ export function UploadModal({
                     }))
                   }
                   placeholder="Untitled piece"
-                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/60"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                  Artist (optional)
+                <span className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+                  Artist
                 </span>
                 <input
                   type="text"
@@ -1114,15 +1170,15 @@ export function UploadModal({
                     }))
                   }
                   placeholder="Unknown"
-                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/60"
                 />
               </label>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                  Artist Instagram (optional)
+                <span className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+                  Artist Instagram
                 </span>
                 <input
                   type="text"
@@ -1135,13 +1191,13 @@ export function UploadModal({
                     }))
                   }
                   placeholder="@handle or URL"
-                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/60"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                  <span>Neighborhood (optional)</span>
+                <span className="flex items-center justify-between font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+                  <span>Neighborhood</span>
                   {detectingNeighborhood && (
                     <span className="text-[#111111]">Detecting...</span>
                   )}
@@ -1158,14 +1214,14 @@ export function UploadModal({
                     }));
                   }}
                   placeholder="e.g. East 6th, South Congress"
-                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60"
+                  className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/60"
                 />
               </label>
             </div>
 
             <label className="block space-y-1">
-              <span className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
-                Notes (optional)
+              <span className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+                Notes
               </span>
               <textarea
                 rows={2}
@@ -1178,9 +1234,12 @@ export function UploadModal({
                   }))
                 }
                 placeholder="Alley wall, medium, vantage point..."
-                className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[13px] text-[#111111] placeholder:text-[#666666]/60 resize-none"
+                className="w-full px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] focus:border-[#111111] focus:outline-none rounded-[2px] text-[16px] sm:text-[13px] text-[#111111] placeholder:text-[#666666]/60 resize-none"
               />
             </label>
+          </div>
+              </div>
+            )}
           </div>
 
           {errorMessage && (
@@ -1189,21 +1248,25 @@ export function UploadModal({
             </p>
           )}
 
+          <p className="text-[12px] leading-snug text-[#666666]">
+            New pieces are checked before they go on the map, usually within 30
+            minutes.
+          </p>
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E2DF]">
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="px-3.5 py-2 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#666666] hover:text-[#111111] transition-colors cursor-pointer disabled:opacity-50"
+              className="h-11 sm:h-9 px-3.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#666666] hover:text-[#111111] transition-colors cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || processingFile || !draft.file}
-              className="px-4 py-2 border border-[#111111] rounded-[2px] bg-[#111111] text-[13px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="h-11 sm:h-9 px-5 border border-[#111111] rounded-[2px] bg-[#111111] text-[14px] sm:text-[13px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {submitting ? 'Uploading...' : 'Publish Spot'}
+              {submitting ? 'Logging...' : 'Log piece'}
             </button>
           </div>
         </form>

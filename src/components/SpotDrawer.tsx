@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowUpRight,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crop,
   Instagram,
   MapPin,
   Maximize2,
@@ -23,9 +30,11 @@ import {
   formatExactDate,
   formatRelativeTime,
   getInstagramProfileUrl,
+  isSpotReportedGone,
   normalizeInstagramHandle,
 } from '../format';
 import type { Spot } from '../types';
+import { CropEditor } from './CropEditor';
 import { ShareModal } from './ShareModal';
 
 interface SpotDrawerProps {
@@ -48,6 +57,14 @@ interface SpotDrawerProps {
   onAdminMovePin?: (spot: Spot) => void;
   onAdminDelete?: (
     spotId: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** The piece was just published from this device: celebrate and offer Share. */
+  justLogged?: boolean;
+  onAdminReplacePhoto?: (
+    spot: Spot,
+    change:
+      | { action: 'crop'; file: File; ogFile: File | null }
+      | { action: 'reset' }
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
@@ -104,7 +121,10 @@ export function SpotDrawer({
   onAdminSave,
   onAdminMovePin,
   onAdminDelete,
+  justLogged = false,
+  onAdminReplacePhoto,
 }: SpotDrawerProps) {
+  const [cropOpen, setCropOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [coordsCopied, setCoordsCopied] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -162,12 +182,79 @@ export function SpotDrawer({
     resetView();
   }, [resetView]);
 
+  // Phone bottom sheet: a short peek (photo, title, vote) that drags open to full.
+  const asideRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const peekEndRef = useRef<HTMLDivElement | null>(null);
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const [sheetEntered, setSheetEntered] = useState(false);
+  const [sheetDrag, setSheetDrag] = useState<number | null>(null);
+  const [sheetMetrics, setSheetMetrics] = useState({ height: 0, peek: 0 });
+  const sheetGestureRef = useRef<{
+    x: number;
+    y: number;
+    t: number;
+    id: number;
+    active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  // Bumped after a vote so the stamp on the photo lands again.
+  const [stampKey, setStampKey] = useState(0);
+  const isOpen = Boolean(spot);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSheetExpanded(false);
+      setSheetEntered(false);
+      setSheetDrag(null);
+      return;
+    }
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setSheetEntered(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [isOpen]);
+
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    const measure = () => {
+      const end = peekEndRef.current;
+      const height = aside.offsetHeight;
+      const peek = end
+        ? Math.min(height, end.offsetTop + end.offsetHeight)
+        : height;
+      setSheetMetrics((prev) =>
+        prev.height === height && prev.peek === peek ? prev : { height, peek }
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(aside);
+    for (const child of Array.from(scrollRef.current?.children ?? [])) {
+      observer.observe(child);
+    }
+    return () => observer.disconnect();
+  }, [spot?.id, isAdmin, editing, justLogged, userVote]);
+
+  useEffect(() => {
+    if (!sheetExpanded && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [sheetExpanded, spot?.id]);
+
   useEffect(() => {
     setShareOpen(false);
     setCoordsCopied(false);
     setVoteError(null);
     setVotingStatus(null);
     setUserVote(spot?.id ? readSavedVote(spot.id) : null);
+    setStampKey(0);
+    setCropOpen(false);
     setEditing(false);
     setConfirmingDelete(false);
     setAdminBusy(false);
@@ -329,6 +416,7 @@ export function SpotDrawer({
         }
         writeSavedVote(spot.id, status);
         setUserVote(status);
+        setStampKey((key) => key + 1);
         trackEvent('stillup-verify', {
           id: spot.id,
           title: spot.title || 'Untitled',
@@ -359,6 +447,7 @@ export function SpotDrawer({
         onSpotUpdated?.(nextSpot);
         writeSavedVote(spot.id, status);
         setUserVote(status);
+        setStampKey((key) => key + 1);
         return;
       }
 
@@ -603,24 +692,122 @@ export function SpotDrawer({
   const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${spot.latitude},${spot.longitude}`;
 
   const lastVerifiedIso = spot.lastVerifiedAt || spot.createdAt;
-  const lastVerifiedMs = Date.parse(lastVerifiedIso);
-  const lastGoneMs = spot.lastGoneAt ? Date.parse(spot.lastGoneAt) : 0;
-  const isReportedGone =
-    (spot.goneCount ?? 0) > 0 &&
-    !Number.isNaN(lastGoneMs) &&
-    lastGoneMs > (Number.isNaN(lastVerifiedMs) ? 0 : lastVerifiedMs);
+  const isReportedGone = isSpotReportedGone(spot);
+  const isPending = Boolean(spot.pending);
   const stillThereCount = spot.stillThereCount ?? 0;
   const goneCount = spot.goneCount ?? 0;
+  const voteSummary = [
+    stillThereCount > 0
+      ? `${stillThereCount} ${stillThereCount === 1 ? 'person says' : 'people say'} it's up`
+      : 'Be the first to check',
+    goneCount > 0 ? `${goneCount} said gone` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const peekOffset = Math.max(0, sheetMetrics.height - sheetMetrics.peek);
+  const sheetY = !sheetEntered
+    ? '100%'
+    : `${Math.max(0, (sheetExpanded ? 0 : peekOffset) + (sheetDrag ?? 0))}px`;
+
+  const handleSheetPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (window.innerWidth >= 768 || event.button > 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select')) return;
+    const fromHandle = Boolean(target.closest('[data-sheet-handle]'));
+    if (sheetExpanded && !fromHandle) return;
+    sheetGestureRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      t: event.timeStamp,
+      id: event.pointerId,
+      active: false,
+    };
+  };
+
+  const handleSheetPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    const gesture = sheetGestureRef.current;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const dy = event.clientY - gesture.y;
+    const dx = event.clientX - gesture.x;
+    if (!gesture.active) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        // Horizontal: leave it to the photo swipe.
+        sheetGestureRef.current = null;
+        return;
+      }
+      if (Math.abs(dy) < 8) return;
+      gesture.active = true;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    }
+    setSheetDrag(dy);
+  };
+
+  const handleSheetPointerEnd = (event: React.PointerEvent<HTMLElement>) => {
+    const gesture = sheetGestureRef.current;
+    sheetGestureRef.current = null;
+    if (!gesture?.active) return;
+    setSheetDrag(null);
+    if (event.type === 'pointercancel') return;
+    suppressClickRef.current = true;
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 250);
+    const dy = event.clientY - gesture.y;
+    const velocity = dy / Math.max(1, event.timeStamp - gesture.t);
+    if (sheetExpanded) {
+      if (dy > peekOffset + 90) onClose();
+      else if (dy > 80 || velocity > 0.5) setSheetExpanded(false);
+    } else if (dy < -40 || velocity < -0.4) {
+      setSheetExpanded(true);
+    } else if (dy > 70 || velocity > 0.5) {
+      onClose();
+    }
+  };
 
   return (
     <>
       <aside
+        ref={asideRef}
         aria-label="Street art details"
-        className="fixed z-30 bottom-0 left-0 right-0 max-h-[82dvh] border-t border-[#E2E2DF] bg-[#FAF9F6] flex flex-col md:top-0 md:bottom-0 md:left-auto md:right-0 md:w-[400px] lg:w-[432px] md:max-h-none md:border-t-0 md:border-l"
+        style={{ '--sheet-y': sheetY } as React.CSSProperties}
+        onPointerDown={handleSheetPointerDown}
+        onPointerMove={handleSheetPointerMove}
+        onPointerUp={handleSheetPointerEnd}
+        onPointerCancel={handleSheetPointerEnd}
+        onClickCapture={(event) => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        }}
+        className={`fixed z-30 bottom-0 left-0 right-0 h-[88dvh] border-t border-[#E2E2DF] bg-[#FAF9F6] flex flex-col translate-y-[var(--sheet-y)] stillup-drawer-in md:translate-y-0 md:top-0 md:bottom-0 md:left-auto md:right-0 md:h-auto md:w-[400px] lg:w-[432px] md:border-t-0 md:border-l ${
+          sheetExpanded ? '' : 'touch-none md:touch-auto'
+        } ${
+          sheetDrag === null
+            ? 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+            : ''
+        }`}
       >
+        {/* Drag handle (phones): tap or drag to open the full details */}
+        <button
+          type="button"
+          data-sheet-handle
+          onClick={() => setSheetExpanded((prev) => !prev)}
+          aria-label={sheetExpanded ? 'Show less' : 'Show all details'}
+          aria-expanded={sheetExpanded}
+          className="md:hidden absolute z-10 left-1/2 -translate-x-1/2 top-0 h-6 w-24 flex items-start justify-center pt-2 cursor-grab touch-none"
+        >
+          <span className="block w-10 h-1 rounded-[2px] bg-[#D4D3CE]" />
+        </button>
+
         {/* Top Action Bar */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E2DF] shrink-0">
-          <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] tracking-[0.04em] text-[#666666] uppercase">
+        <div
+          data-sheet-handle
+          className="flex items-center justify-between gap-2 px-4 pt-5 pb-2.5 md:py-3 border-b border-[#E2E2DF] shrink-0 touch-none md:touch-auto"
+        >
+          <div className="flex items-center gap-2 min-w-0 font-mono text-[12px] tracking-[0.04em] text-[#666666] uppercase">
             <span className="shrink-0">
               {formatRelativeTime(spot.createdAt)}
             </span>
@@ -633,40 +820,87 @@ export function SpotDrawer({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {!isPending && (
             <button
               type="button"
               onClick={openShareModal}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-11 md:h-8 px-3 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
               <span>Share</span>
             </button>
+            )}
 
             <button
               type="button"
               onClick={onClose}
               aria-label="Close details drawer"
-              className="inline-flex items-center justify-center w-8 h-8 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center w-11 h-11 md:w-8 md:h-8 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
         </div>
 
+        {justLogged && isPending && (
+          <div className="px-4 py-3 bg-[#111111] text-[#FAF9F6] shrink-0 stillup-fade-in">
+            <p className="text-[14px] font-medium leading-snug">
+              Thanks. Sent for review.
+            </p>
+            <p className="mt-0.5 text-[13px] leading-snug text-[#FAF9F6]/75">
+              We check new pieces before they go on the map, usually within 30
+              minutes. You can see it here in the meantime.
+            </p>
+          </div>
+        )}
+
+        {justLogged && !isPending && (
+          <div className="px-4 py-2 bg-[#111111] text-[#FAF9F6] flex items-center justify-between gap-3 shrink-0 stillup-fade-in">
+            <p className="text-[14px] leading-snug">
+              Logged. It&apos;s on the map.
+            </p>
+            <button
+              type="button"
+              onClick={openShareModal}
+              className="inline-flex items-center gap-1.5 h-11 md:h-9 px-3.5 bg-[#FAF9F6] text-[#111111] rounded-[2px] text-[13px] font-medium hover:bg-[#FAF9F6]/90 transition-colors cursor-pointer shrink-0"
+            >
+              <Share2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>Share it</span>
+            </button>
+          </div>
+        )}
+
         {/* Admin Controls Bar (only visible in Admin Mode) */}
         {isAdmin && (
           <div className="px-4 py-2 border-b border-[#E2E2DF] bg-[#F1F0EC]/70 shrink-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#666666]">
+              <span className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#666666]">
                 Admin
               </span>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {isPending && onAdminSave && (
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={async () => {
+                      setAdminBusy(true);
+                      setAdminError(null);
+                      const result = await onAdminSave({ id: spot.id, approve: true });
+                      setAdminBusy(false);
+                      if (!result.ok) setAdminError(result.error);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 border border-[#111111] rounded-[2px] bg-[#111111] font-mono text-[12px] uppercase tracking-[0.05em] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3 h-3" strokeWidth={1.5} />
+                    <span>{adminBusy ? '...' : 'Approve'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={adminBusy}
                   onClick={() => (editing ? setEditing(false) : openEditForm())}
-                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[12px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
                     editing
                       ? 'bg-[#111111] text-[#FAF9F6] border-[#111111]'
                       : 'bg-[#FAF9F6] text-[#111111] border-[#E2E2DF] hover:border-[#111111]'
@@ -680,11 +914,23 @@ export function SpotDrawer({
                   type="button"
                   disabled={adminBusy}
                   onClick={() => onAdminMovePin?.(spot)}
-                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#111111] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.05em] text-[#111111] transition-colors cursor-pointer"
                 >
                   <MapPin className="w-3 h-3" strokeWidth={1.5} />
                   <span>Move pin</span>
                 </button>
+
+                {onAdminReplacePhoto && (
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() => setCropOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.05em] text-[#111111] transition-colors cursor-pointer"
+                  >
+                    <Crop className="w-3 h-3" strokeWidth={1.5} />
+                    <span>{spot.originalImageUrl ? 'Re-crop' : 'Crop'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -694,7 +940,7 @@ export function SpotDrawer({
                     setAdminError(null);
                     setConfirmingDelete((prev) => !prev);
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 border rounded-[2px] font-mono text-[12px] uppercase tracking-[0.05em] transition-colors cursor-pointer ${
                     confirmingDelete
                       ? 'bg-[#B91C1C] text-[#FAF9F6] border-[#B91C1C]'
                       : 'bg-[#FAF9F6] text-[#B91C1C] border-[#E2E2DF] hover:border-[#B91C1C]'
@@ -708,7 +954,7 @@ export function SpotDrawer({
 
             {confirmingDelete && (
               <div className="pt-1.5 border-t border-[#E2E2DF] flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#B91C1C]">
+                <span className="text-[12px] text-[#B91C1C]">
                   Permanently delete this piece?
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -716,7 +962,7 @@ export function SpotDrawer({
                     type="button"
                     disabled={adminBusy}
                     onClick={() => setConfirmingDelete(false)}
-                    className="px-2 py-1 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase text-[#666666] hover:text-[#111111] cursor-pointer"
+                    className="px-2 py-1 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase text-[#666666] hover:text-[#111111] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -724,7 +970,7 @@ export function SpotDrawer({
                     type="button"
                     disabled={adminBusy}
                     onClick={handleAdminConfirmDelete}
-                    className="px-2.5 py-1 border border-[#B91C1C] rounded-[2px] bg-[#B91C1C] font-mono text-[10px] uppercase text-[#FAF9F6] hover:bg-[#B91C1C]/90 cursor-pointer disabled:opacity-50"
+                    className="px-2.5 py-1 border border-[#B91C1C] rounded-[2px] bg-[#B91C1C] font-mono text-[12px] uppercase text-[#FAF9F6] hover:bg-[#B91C1C]/90 cursor-pointer disabled:opacity-50"
                   >
                     {adminBusy ? 'Deleting...' : 'Confirm'}
                   </button>
@@ -733,7 +979,7 @@ export function SpotDrawer({
             )}
 
             {adminError && !editing && (
-              <p role="alert" className="text-[11px] text-[#B91C1C]">
+              <p role="alert" className="text-[12px] text-[#B91C1C]">
                 {adminError}
               </p>
             )}
@@ -741,23 +987,28 @@ export function SpotDrawer({
         )}
 
         {/* Scrollable Gallery Content */}
-        <div className="overflow-y-auto flex-1">
+        <div
+          ref={scrollRef}
+          className={`flex-1 overscroll-contain ${
+            sheetExpanded ? 'overflow-y-auto' : 'overflow-hidden md:overflow-y-auto'
+          }`}
+        >
           {isAdmin && editing && (
             <form
               onSubmit={handleAdminSubmitEdit}
               className="p-4 border-b border-[#E2E2DF] bg-[#FAF9F6] space-y-3"
             >
               <div className="flex items-center justify-between">
-                <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#111111]">
+                <span className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#111111]">
                   Edit Properties
                 </span>
-                <span className="font-mono text-[10px] text-[#666666]">
+                <span className="font-mono text-[12px] text-[#666666]">
                   stillup.art/{spot.id}
                 </span>
               </div>
 
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                   Title
                 </label>
                 <input
@@ -772,7 +1023,7 @@ export function SpotDrawer({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                     Artist
                   </label>
                   <input
@@ -785,7 +1036,7 @@ export function SpotDrawer({
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                     Instagram
                   </label>
                   <input
@@ -800,7 +1051,7 @@ export function SpotDrawer({
               </div>
 
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                   Neighborhood
                 </label>
                 <input
@@ -814,7 +1065,7 @@ export function SpotDrawer({
               </div>
 
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                   Notes
                 </label>
                 <textarea
@@ -828,7 +1079,7 @@ export function SpotDrawer({
               </div>
 
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                   URL Slug
                 </label>
                 <input
@@ -842,7 +1093,7 @@ export function SpotDrawer({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                     Latitude
                   </label>
                   <input
@@ -854,7 +1105,7 @@ export function SpotDrawer({
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1">
+                  <label className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1">
                     Longitude
                   </label>
                   <input
@@ -872,7 +1123,7 @@ export function SpotDrawer({
                   type="button"
                   disabled={adminBusy}
                   onClick={() => handleAdminQuickAction('verify_now')}
-                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#111111] cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.05em] text-[#111111] cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3 h-3" strokeWidth={1.5} />
                   <span>Mark verified now</span>
@@ -881,7 +1132,7 @@ export function SpotDrawer({
                   type="button"
                   disabled={adminBusy}
                   onClick={() => handleAdminQuickAction('reset_votes')}
-                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.05em] text-[#666666] hover:text-[#111111] cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.05em] text-[#666666] hover:text-[#111111] cursor-pointer disabled:opacity-50"
                 >
                   <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
                   <span>Reset votes</span>
@@ -889,7 +1140,7 @@ export function SpotDrawer({
               </div>
 
               {adminError && (
-                <p role="alert" className="text-[11px] text-[#B91C1C]">
+                <p role="alert" className="text-[12px] text-[#B91C1C]">
                   {adminError}
                 </p>
               )}
@@ -948,19 +1199,31 @@ export function SpotDrawer({
               <img
                 src={spot.imageUrl}
                 alt={spot.title || 'Street art photograph'}
-                className="w-full max-h-[48dvh] md:max-h-[54dvh] object-contain mx-auto block"
+                draggable={false}
+                className="w-full max-h-[30dvh] md:max-h-[54dvh] object-contain mx-auto block"
               />
             </button>
 
-            {/* Last verified stamp directly on the photograph */}
+            {/* Last verified stamp directly on the photograph. It lands again after a vote. */}
             <div
-              className={`absolute bottom-2.5 left-2.5 px-2 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] font-mono text-[10px] uppercase tracking-[0.06em] tabular-nums pointer-events-none ${
-                isReportedGone ? 'text-[#B91C1C]' : 'text-[#666666]'
+              key={`stamp-${stampKey}`}
+              className={`absolute bottom-2.5 left-2.5 px-2 py-1.5 bg-[#FAF9F6] border rounded-[2px] font-mono text-[12px] uppercase tracking-[0.06em] tabular-nums pointer-events-none ${
+                stampKey > 0 || justLogged ? 'stillup-stamp' : ''
+              } ${
+                isReportedGone
+                  ? 'text-[#B91C1C] border-[#B91C1C]'
+                  : stampKey > 0 || justLogged
+                    ? 'text-[#111111] border-[#111111]'
+                    : 'text-[#666666] border-[#E2E2DF]'
               }`}
             >
-              {isReportedGone
+              {isPending
+                ? 'In review'
+                : isReportedGone
                 ? `Reported gone · ${formatRelativeTime(spot.lastGoneAt!)}`
-                : `Verified ${formatRelativeTime(lastVerifiedIso)}`}
+                : justLogged && stampKey === 0
+                  ? 'Logged just now'
+                  : `Verified ${formatRelativeTime(lastVerifiedIso)}`}
             </div>
 
             <button
@@ -968,20 +1231,20 @@ export function SpotDrawer({
               onClick={openLightbox}
               aria-label="Enlarge image"
               title="Enlarge image"
-              className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] font-mono text-[10px] uppercase tracking-[0.06em] text-[#111111] transition-colors cursor-pointer"
+              className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2 py-1.5 bg-[#FAF9F6] border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] font-mono text-[12px] uppercase tracking-[0.06em] text-[#111111] transition-colors cursor-pointer"
             >
               <Maximize2 className="w-3 h-3" strokeWidth={1.5} />
               <span>Enlarge</span>
             </button>
           </div>
 
-          <div className="p-5 space-y-4">
+          <div className="px-4 md:px-5 pt-3 pb-2.5 md:pt-4">
             <div className="space-y-1.5">
               <h1 className="text-[18px] font-medium tracking-[-0.015em] text-[#111111] leading-snug">
-                {spot.title || 'Untitled Piece'}
+                {spot.title || 'Untitled piece'}
               </h1>
               {(spot.artist || spot.artistInstagram) && (
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#666666]">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[14px] text-[#666666]">
                   {spot.artist &&
                     (onFilterByArtist ? (
                       <button
@@ -1025,89 +1288,102 @@ export function SpotDrawer({
                 </div>
               )}
             </div>
-
-            {spot.notes && (
-              <p className="text-[14px] leading-relaxed text-[#111111]/85">
-                {spot.notes}
-              </p>
-            )}
           </div>
 
-          {/* Still there? community verification strip */}
-          <div className="px-5 py-3.5 border-t border-[#E2E2DF] space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#666666]">
-                Still there?
-              </span>
-
-              <div className="inline-flex items-center gap-1.5">
+          {/* Still up? The question this app exists to ask. */}
+          <div
+            ref={peekEndRef}
+            className="px-4 md:px-5 pt-1.5 pb-3 border-b border-[#E2E2DF]"
+          >
+            {isPending ? (
+              <p className="min-h-11 flex items-center text-[13px] leading-snug text-[#666666]">
+                {isAdmin
+                  ? 'Waiting for your review. Approve it to put it on the map, or delete it.'
+                  : 'In review. It goes on the map once approved, usually within 30 minutes.'}
+              </p>
+            ) : userVote ? (
+              <div className="flex items-center justify-between gap-3 min-h-11 stillup-fade-in">
+                <p className="text-[14px] text-[#111111] leading-snug">
+                  {userVote === 'still_there'
+                    ? 'Thanks. Marked still up.'
+                    : 'Thanks. Marked gone.'}
+                </p>
+                {browsePosition && browsePosition.total > 1 && (
+                  <button
+                    type="button"
+                    onClick={onBrowseNext}
+                    className="inline-flex items-center gap-1 h-11 px-3.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[13px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>
+                      Next piece
+                      {browsePosition.nextDistanceLabel
+                        ? ` · ${browsePosition.nextDistanceLabel}`
+                        : ''}
+                    </span>
+                    <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[16px] font-medium leading-tight text-[#111111]">
+                    Still up?
+                  </p>
+                  <p className="mt-0.5 text-[12px] leading-tight text-[#666666] truncate">
+                    {voteSummary}
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => handleVote('still_there')}
-                  disabled={Boolean(votingStatus || userVote)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 border rounded-[2px] font-mono text-[11px] leading-none transition-colors ${
-                    userVote === 'still_there'
-                      ? 'bg-[#111111] text-[#FAF9F6] border-[#111111]'
-                      : 'bg-[#FAF9F6] text-[#111111] border-[#E2E2DF] hover:border-[#111111]'
-                  } ${
-                    votingStatus || userVote
-                      ? 'cursor-default'
-                      : 'cursor-pointer'
-                  } disabled:opacity-75`}
+                  disabled={Boolean(votingStatus)}
+                  className="inline-flex items-center justify-center gap-1.5 h-11 min-w-[68px] px-4 border border-[#111111] rounded-[2px] bg-[#111111] text-[14px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
                 >
-                  {userVote === 'still_there' && (
-                    <Check className="w-3 h-3" strokeWidth={1.5} />
-                  )}
-                  <span>
-                    {votingStatus === 'still_there' ? '...' : 'Yes'}
-                    {stillThereCount > 0 ? ` · ${stillThereCount}` : ''}
-                  </span>
+                  <Check className="w-4 h-4" strokeWidth={1.5} />
+                  <span>{votingStatus === 'still_there' ? '...' : 'Yes'}</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={() => handleVote('gone')}
-                  disabled={Boolean(votingStatus || userVote)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 border rounded-[2px] font-mono text-[11px] leading-none transition-colors ${
-                    userVote === 'gone'
-                      ? 'bg-[#FAF9F6] text-[#B91C1C] border-[#B91C1C]'
-                      : 'bg-[#FAF9F6] text-[#666666] border-[#E2E2DF] hover:text-[#111111] hover:border-[#111111]'
-                  } ${
-                    votingStatus || userVote
-                      ? 'cursor-default'
-                      : 'cursor-pointer'
-                  } disabled:opacity-75`}
+                  disabled={Boolean(votingStatus)}
+                  className="inline-flex items-center justify-center h-11 min-w-[68px] px-4 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[14px] text-[#111111] hover:border-[#B91C1C] hover:text-[#B91C1C] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
                 >
-                  <span>
-                    {votingStatus === 'gone' ? '...' : 'Gone'}
-                    {goneCount > 0 ? ` · ${goneCount}` : ''}
-                  </span>
+                  {votingStatus === 'gone' ? '...' : 'Gone'}
                 </button>
               </div>
-            </div>
+            )}
 
             {voteError && (
-              <p role="alert" className="text-[11px] text-[#B91C1C]">
+              <p role="alert" className="mt-2 text-[12px] text-[#B91C1C]">
                 {voteError}
               </p>
             )}
           </div>
 
-          <div className="border-t border-[#E2E2DF] divide-y divide-[#E2E2DF] font-mono text-[11px]">
-            <div className="px-5 py-3 flex items-center justify-between gap-3">
-              <span className="text-[#666666] uppercase tracking-[0.06em]">
+          {spot.notes && (
+            <div className="px-4 md:px-5 py-4 border-b border-[#E2E2DF]">
+              <p className="text-[14px] leading-relaxed text-[#111111]/85">
+                {spot.notes}
+              </p>
+            </div>
+          )}
+
+          <div className="divide-y divide-[#E2E2DF] text-[13px]">
+            <div className="px-4 md:px-5 py-3 flex items-center justify-between gap-3">
+              <span className="text-[#666666]">
                 Last verified
               </span>
-              <span className="text-[#111111] tabular-nums">
+              <span className="font-mono text-[12px] text-[#111111] tabular-nums">
                 {formatExactDate(lastVerifiedIso)}
               </span>
             </div>
-            <div className="px-5 py-3 flex items-center justify-between gap-3">
-              <span className="text-[#666666] uppercase tracking-[0.06em]">
+            <div className="px-4 md:px-5 py-3 flex items-center justify-between gap-3">
+              <span className="text-[#666666]">
                 Coordinates
               </span>
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[#111111] truncate tabular-nums">
+                <span className="font-mono text-[12px] text-[#111111] truncate tabular-nums">
                   {formatCoordinates(spot.latitude, spot.longitude)}
                 </span>
                 <button
@@ -1115,7 +1391,7 @@ export function SpotDrawer({
                   onClick={handleCopyCoords}
                   aria-label="Copy coordinates"
                   title="Copy decimal coordinates"
-                  className="text-[#666666] hover:text-[#111111] transition-colors cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center w-9 h-9 -my-2 -mr-2 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer shrink-0"
                 >
                   {coordsCopied ? (
                     <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1126,11 +1402,11 @@ export function SpotDrawer({
               </div>
             </div>
 
-            <div className="px-5 py-3 flex items-center justify-between gap-3">
-              <span className="text-[#666666] uppercase tracking-[0.06em]">
+            <div className="px-4 md:px-5 py-3 flex items-center justify-between gap-3">
+              <span className="text-[#666666]">
                 Logged
               </span>
-              <span className="text-[#111111] tabular-nums">
+              <span className="font-mono text-[12px] text-[#111111] tabular-nums">
                 {formatExactDate(spot.createdAt)}
               </span>
             </div>
@@ -1138,18 +1414,18 @@ export function SpotDrawer({
             {spot.takenAt &&
               formatExactDate(spot.takenAt) !==
                 formatExactDate(spot.createdAt) && (
-                <div className="px-5 py-3 flex items-center justify-between gap-3">
-                  <span className="text-[#666666] uppercase tracking-[0.06em]">
+                <div className="px-4 md:px-5 py-3 flex items-center justify-between gap-3">
+                  <span className="text-[#666666]">
                     Captured
                   </span>
-                  <span className="text-[#111111] tabular-nums">
+                  <span className="font-mono text-[12px] text-[#111111] tabular-nums">
                     {formatExactDate(spot.takenAt)}
                   </span>
                 </div>
               )}
 
-            <div className="px-5 py-3 flex items-center justify-between gap-3">
-              <span className="text-[#666666] uppercase tracking-[0.06em]">
+            <div className="px-4 md:px-5 py-3 flex items-center justify-between gap-3">
+              <span className="text-[#666666]">
                 Directions
               </span>
               <a
@@ -1178,18 +1454,18 @@ export function SpotDrawer({
               type="button"
               onClick={onBrowsePrev}
               aria-label="Previous nearby piece"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[11px] text-[#111111] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-11 md:h-9 px-3 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
               <span>Prev</span>
             </button>
 
-            <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] tabular-nums truncate text-center">
+            <div className="font-mono text-[12px] text-[#666666] tabular-nums truncate text-center">
               <span>
                 {browsePosition.index + 1} / {browsePosition.total}
               </span>
               {browsePosition.nextDistanceLabel && (
-                <span> · Next {browsePosition.nextDistanceLabel}</span>
+                <span> · next {browsePosition.nextDistanceLabel}</span>
               )}
             </div>
 
@@ -1197,7 +1473,7 @@ export function SpotDrawer({
               type="button"
               onClick={onBrowseNext}
               aria-label="Next nearby piece"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[11px] text-[#111111] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-11 md:h-9 px-3 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer"
             >
               <span>Next</span>
               <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1205,6 +1481,28 @@ export function SpotDrawer({
           </div>
         )}
       </aside>
+
+      {cropOpen && onAdminReplacePhoto && (
+        <CropEditor
+          key={spot.id}
+          spot={spot}
+          onCancel={() => setCropOpen(false)}
+          onSave={async (file, ogFile) => {
+            const result = await onAdminReplacePhoto(spot, {
+              action: 'crop',
+              file,
+              ogFile,
+            });
+            if (result.ok) setCropOpen(false);
+            return result;
+          }}
+          onReset={async () => {
+            const result = await onAdminReplacePhoto(spot, { action: 'reset' });
+            if (result.ok) setCropOpen(false);
+            return result;
+          }}
+        />
+      )}
 
       {/* Full-Screen Gallery Lightbox with Click/Scroll Zoom & Drag Pan */}
       {lightboxOpen && (
@@ -1218,7 +1516,7 @@ export function SpotDrawer({
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#FAF9F6]/15 shrink-0">
             <div className="min-w-0">
               <p className="text-[13px] font-medium text-[#FAF9F6] truncate">
-                {spot.title || 'Untitled Piece'}
+                {spot.title || 'Untitled piece'}
                 {spot.artist ? (
                   <span className="font-normal text-[#FAF9F6]/65">
                     {' '}
@@ -1226,7 +1524,7 @@ export function SpotDrawer({
                   </span>
                 ) : null}
               </p>
-              <p className="font-mono text-[10px] text-[#FAF9F6]/55 tabular-nums truncate">
+              <p className="font-mono text-[12px] text-[#FAF9F6]/55 tabular-nums truncate">
                 {formatCoordinates(spot.latitude, spot.longitude)}
               </p>
             </div>
@@ -1278,7 +1576,7 @@ export function SpotDrawer({
                   onClick={resetView}
                   aria-label="Reset zoom"
                   title="Reset zoom"
-                  className="px-2.5 h-8 inline-flex items-center justify-center font-mono text-[11px] text-[#FAF9F6] tabular-nums hover:bg-[#FAF9F6]/10 transition-colors cursor-pointer"
+                  className="px-2.5 h-8 inline-flex items-center justify-center font-mono text-[12px] text-[#FAF9F6] tabular-nums hover:bg-[#FAF9F6]/10 transition-colors cursor-pointer"
                 >
                   {Math.round(zoom * 100)}%
                 </button>
@@ -1343,7 +1641,7 @@ export function SpotDrawer({
           </div>
 
           {/* Subtle Hint Footer */}
-          <div className="px-4 py-2 border-t border-[#FAF9F6]/10 flex items-center justify-center font-mono text-[10px] tracking-[0.04em] text-[#FAF9F6]/45">
+          <div className="px-4 py-2 border-t border-[#FAF9F6]/10 flex items-center justify-center font-mono text-[12px] tracking-[0.04em] text-[#FAF9F6]/45">
             {zoom > 1
               ? 'Drag to pan · Tap photo or Esc to reset'
               : 'Tap photo or scroll to inspect detail'}

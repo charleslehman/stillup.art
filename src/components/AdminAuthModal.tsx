@@ -73,7 +73,7 @@ export function AdminAuthModal({
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E2DF]">
           <h2
             id="admin-auth-title"
-            className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[#111111]"
+            className="inline-flex items-center gap-1.5 font-mono text-[12px] uppercase tracking-[0.08em] text-[#111111]"
           >
             <Lock className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>Admin Mode</span>
@@ -97,7 +97,7 @@ export function AdminAuthModal({
           <div>
             <label
               htmlFor="admin-passcode-input"
-              className="block font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] mb-1.5"
+              className="block font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] mb-1.5"
             >
               Passcode
             </label>

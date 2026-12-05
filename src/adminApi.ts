@@ -45,6 +45,8 @@ export interface AdminUpdatePayload {
   longitude?: number;
   markVerifiedNow?: boolean;
   resetVotes?: boolean;
+  /** Put a piece that is waiting for review on the public map. */
+  approve?: boolean;
 }
 
 export async function verifyAdminPasscode(
@@ -136,6 +138,9 @@ export async function updateSpotAsAdmin(
         updated.lastVerifiedAt = nowIso;
         updated.lastGoneAt = null;
       }
+      if (payload.approve) {
+        delete updated.pending;
+      }
       return { ok: true, spot: updated, previousId: fallbackSpot.id };
     }
 
@@ -185,5 +190,93 @@ export async function deleteSpotAsAdmin(
     };
   } catch {
     return { ok: false, error: 'Network error while deleting piece.' };
+  }
+}
+
+/** Replace a piece's photo with a crop, or restore the original (Blobs storage). */
+export async function replaceSpotPhotoAsAdmin(
+  passcode: string,
+  spot: Spot,
+  change:
+    | { action: 'crop'; file: File; ogFile: File | null }
+    | { action: 'reset' }
+): Promise<
+  { ok: true; spot: Spot } | { ok: false; error: string; unauthorized?: boolean }
+> {
+  const form = new FormData();
+  form.append('id', spot.id);
+  form.append('action', change.action);
+  if (change.action === 'crop') {
+    form.append('file', change.file);
+    if (change.ogFile) form.append('ogFile', change.ogFile);
+  }
+
+  try {
+    const res = await fetch('/api/admin', {
+      method: 'PUT',
+      headers: { 'X-Admin-Passcode': passcode },
+      body: form,
+    });
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as { spot: Spot };
+      return { ok: true, spot: data.spot };
+    }
+
+    // Local vite dev fallback when Netlify Functions aren't running
+    if (
+      (res.status === 404 || !contentType.includes('application/json')) &&
+      isLocalhost()
+    ) {
+      return change.action === 'crop'
+        ? {
+            ok: true,
+            spot: {
+              ...spot,
+              imageUrl: URL.createObjectURL(change.file),
+              originalImageUrl: spot.originalImageUrl ?? spot.imageUrl,
+            },
+          }
+        : {
+            ok: true,
+            spot: {
+              ...spot,
+              imageUrl: spot.originalImageUrl ?? spot.imageUrl,
+              originalImageUrl: null,
+            },
+          };
+    }
+
+    const body = contentType.includes('application/json')
+      ? ((await res.json()) as { error?: string })
+      : null;
+    return {
+      ok: false,
+      error: body?.error || 'Could not save the photo.',
+      unauthorized: res.status === 401,
+    };
+  } catch {
+    return { ok: false, error: 'Network error while saving the photo.' };
+  }
+}
+
+/** Every piece, including ones waiting for review. Null when unavailable (e.g. local dev). */
+export async function fetchAllSpotsAsAdmin(
+  passcode: string
+): Promise<{ ok: true; spots: Spot[] } | { ok: false; unauthorized: boolean }> {
+  try {
+    const res = await fetch('/api/admin', {
+      headers: { 'X-Admin-Passcode': passcode },
+      cache: 'no-store',
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as { spots?: Spot[] };
+      if (Array.isArray(data.spots)) return { ok: true, spots: data.spots };
+    }
+    return { ok: false, unauthorized: res.status === 401 };
+  } catch {
+    return { ok: false, unauthorized: false };
   }
 }

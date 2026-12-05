@@ -294,7 +294,9 @@ export default async function handler(
         }
 
         const blobSpots = await readBlobSpots(req);
-        const found = blobSpots.find((s) => s.id === spotId) ?? null;
+        // Pieces waiting for review don't exist publicly: no deep link, no share preview.
+        const found =
+          blobSpots.find((s) => s.id === spotId && !s.pending) ?? null;
         return jsonResponse(
           { spot: found, mode: 'blobs' },
           found ? 200 : 404
@@ -324,7 +326,10 @@ export default async function handler(
 
       const blobSpots = await readBlobSpots(req);
       return jsonResponse({
-        spots: filterAndSort(blobSpots, range),
+        spots: filterAndSort(
+          blobSpots.filter((s) => !s.pending),
+          range
+        ),
         mode: 'blobs',
       });
     } catch (error) {
@@ -507,6 +512,8 @@ export default async function handler(
         stillThereCount: 0,
         goneCount: 0,
         lastGoneAt: null,
+        // Held for admin review before it appears on the public map.
+        pending: true,
       };
 
       const updated = [newSpot, ...existing].slice(0, 500);

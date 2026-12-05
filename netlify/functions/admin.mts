@@ -15,6 +15,27 @@ const STORAGE_BUCKET = 'street-art';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RESERVED_SLUGS = new Set(['admin', 'index', 'api', 'assets', 'archive']);
+const CROP_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_CROP_BYTES = 6 * 1024 * 1024;
+const MAX_OG_BYTES = 512 * 1024;
+
+/** A new URL for the same blob, so year-long immutable caches pick up the change. */
+function versionedImageUrl(id: string): string {
+  return `/api/image/${id}--v${Date.now().toString(36)}.jpg`;
+}
+
+async function copyBlob(
+  store: ReturnType<typeof getStore>,
+  from: string,
+  to: string
+): Promise<boolean> {
+  const blob = await store.getWithMetadata(from, { type: 'arrayBuffer' });
+  if (!blob?.data) return false;
+  await store.set(to, blob.data, {
+    metadata: blob.metadata ?? { contentType: 'image/jpeg' },
+  });
+  return true;
+}
 
 // Per-container failed-passcode rate limiter
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
@@ -192,6 +213,7 @@ interface PatchPayload {
   longitude?: number;
   markVerifiedNow?: boolean;
   resetVotes?: boolean;
+  approve?: boolean;
 }
 
 export default async function handler(
@@ -235,6 +257,25 @@ export default async function handler(
   }
 
   const supabaseAdmin = getSupabaseAdmin();
+
+  // GET: every piece, including ones waiting for review
+  if (req.method === 'GET') {
+    try {
+      const store = getSpotBlobStore(req);
+      const saved = (await store.get(BLOB_INDEX_KEY, {
+        type: 'json',
+      })) as Spot[] | null;
+      const list = Array.isArray(saved) ? saved : INITIAL_SPOTS;
+      return jsonResponse({
+        spots: [...list].sort(
+          (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        ),
+      });
+    } catch (error) {
+      console.error('[GET /api/admin]', error);
+      return jsonResponse({ error: 'Unable to load pieces.' }, 500);
+    }
+  }
 
   // PATCH: edit spot properties, move coordinates, rename slug, or reset/verify status
   if (req.method === 'PATCH') {
@@ -369,6 +410,7 @@ export default async function handler(
       const current = list[idx];
       let finalId = current.id;
       let finalImageUrl = current.imageUrl;
+      let finalOriginalImageUrl = current.originalImageUrl ?? null;
 
       // Optional slug rename
       if (typeof body.newId === 'string' && body.newId.trim()) {
@@ -414,6 +456,16 @@ export default async function handler(
             finalImageUrl = `/api/image/${cleaned}${ext}`;
           }
 
+          // A cropped piece keeps its untouched original under the new slug too.
+          if (current.originalImageUrl?.startsWith('/api/image/')) {
+            for (const prefix of ['original', 'original-og']) {
+              if (await copyBlob(store, `${prefix}/${current.id}`, `${prefix}/${cleaned}`)) {
+                await store.delete(`${prefix}/${current.id}`).catch(() => {});
+              }
+            }
+            finalOriginalImageUrl = `/api/image/${cleaned}.jpg?original=1`;
+          }
+
           finalId = cleaned;
         }
       }
@@ -422,6 +474,7 @@ export default async function handler(
         ...current,
         id: finalId,
         imageUrl: finalImageUrl,
+        originalImageUrl: finalOriginalImageUrl,
         title: nextTitle !== undefined ? nextTitle : current.title,
         artist: nextArtist !== undefined ? nextArtist : current.artist,
         artistInstagram:
@@ -449,6 +502,10 @@ export default async function handler(
         updatedSpot.lastGoneAt = null;
       }
 
+      if (body.approve) {
+        delete updatedSpot.pending;
+      }
+
       list[idx] = updatedSpot;
       await store.setJSON(BLOB_INDEX_KEY, list);
 
@@ -460,6 +517,132 @@ export default async function handler(
   }
 
   // DELETE: permanently remove spot + associated image blobs
+  // PUT: replace the photo with an admin crop, or restore the original.
+  // multipart fields: id, action ("crop" | "reset"), file (cropped JPEG), ogFile (share thumbnail)
+  if (req.method === 'PUT') {
+    let form: FormData;
+    try {
+      form = await req.formData();
+    } catch {
+      return jsonResponse({ error: 'Expected a multipart form.' }, 400);
+    }
+
+    const id = String(form.get('id') ?? '').trim();
+    const action = form.get('action') === 'reset' ? 'reset' : 'crop';
+    if (!id) {
+      return jsonResponse({ error: 'Spot id is required.' }, 400);
+    }
+    if (supabaseAdmin && UUID_REGEX.test(id)) {
+      return jsonResponse(
+        { error: 'Cropping works with Netlify Blobs storage only.' },
+        501
+      );
+    }
+
+    try {
+      const store = getSpotBlobStore(req);
+      const saved = (await store.get(BLOB_INDEX_KEY, {
+        type: 'json',
+      })) as Spot[] | null;
+      const list = Array.isArray(saved) ? [...saved] : [...INITIAL_SPOTS];
+      const idx = list.findIndex((s) => s.id === id);
+      if (idx === -1) {
+        return jsonResponse({ error: 'Piece not found.' }, 404);
+      }
+      const current = list[idx];
+      let updatedSpot: Spot;
+
+      if (action === 'reset') {
+        const original = current.originalImageUrl;
+        if (!original) {
+          return jsonResponse({ spot: current, previousId: id });
+        }
+        if (original.startsWith('/api/image/')) {
+          if (!(await copyBlob(store, `original/${id}`, `image/${id}`))) {
+            return jsonResponse({ error: 'Original photo not found.' }, 404);
+          }
+          if (!(await copyBlob(store, `original-og/${id}`, `og/${id}`))) {
+            await store.delete(`og/${id}`).catch(() => {});
+          }
+          await Promise.allSettled([
+            store.delete(`original/${id}`),
+            store.delete(`original-og/${id}`),
+          ]);
+          updatedSpot = {
+            ...current,
+            imageUrl: versionedImageUrl(id),
+            originalImageUrl: null,
+          };
+        } else {
+          // Static archive photo: point back at it and drop the cropped copy.
+          await Promise.allSettled([
+            store.delete(`image/${id}`),
+            store.delete(`og/${id}`),
+          ]);
+          updatedSpot = { ...current, imageUrl: original, originalImageUrl: null };
+        }
+      } else {
+        const file = form.get('file');
+        if (
+          !(file instanceof File) ||
+          file.size === 0 ||
+          file.size > MAX_CROP_BYTES ||
+          !CROP_MIME_TYPES.has(file.type)
+        ) {
+          return jsonResponse(
+            { error: 'Cropped photo must be a JPEG, PNG, or WebP under 6 MB.' },
+            400
+          );
+        }
+
+        // Keep the untouched photo once, so every crop starts from it and reset is exact.
+        let originalImageUrl = current.originalImageUrl ?? null;
+        if (!originalImageUrl) {
+          if (current.imageUrl.startsWith('/api/image/')) {
+            if (!(await copyBlob(store, `image/${id}`, `original/${id}`))) {
+              return jsonResponse({ error: 'Current photo not found.' }, 404);
+            }
+            await copyBlob(store, `og/${id}`, `original-og/${id}`);
+            originalImageUrl = `/api/image/${id}.jpg?original=1`;
+          } else {
+            originalImageUrl = current.imageUrl;
+          }
+        }
+
+        await store.set(`image/${id}`, await file.arrayBuffer(), {
+          metadata: { contentType: file.type },
+        });
+
+        const ogFile = form.get('ogFile');
+        if (
+          ogFile instanceof File &&
+          ogFile.size > 0 &&
+          ogFile.size <= MAX_OG_BYTES &&
+          CROP_MIME_TYPES.has(ogFile.type)
+        ) {
+          await store.set(`og/${id}`, await ogFile.arrayBuffer(), {
+            metadata: { contentType: ogFile.type },
+          });
+        } else {
+          await store.delete(`og/${id}`).catch(() => {});
+        }
+
+        updatedSpot = {
+          ...current,
+          imageUrl: versionedImageUrl(id),
+          originalImageUrl,
+        };
+      }
+
+      list[idx] = updatedSpot;
+      await store.setJSON(BLOB_INDEX_KEY, list);
+      return jsonResponse({ spot: updatedSpot, previousId: id });
+    } catch (error) {
+      console.error('[PUT /api/admin]', error);
+      return jsonResponse({ error: 'Unable to update the photo.' }, 500);
+    }
+  }
+
   if (req.method === 'DELETE') {
     const url = new URL(req.url);
     let id = url.searchParams.get('id')?.trim() || '';
@@ -527,6 +710,8 @@ export default async function handler(
       await Promise.allSettled([
         store.delete(`image/${id}`),
         store.delete(`og/${id}`),
+        store.delete(`original/${id}`),
+        store.delete(`original-og/${id}`),
       ]);
 
       return jsonResponse({ deletedId: id });

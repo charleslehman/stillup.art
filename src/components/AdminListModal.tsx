@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { MapPin, Pencil, Search, Trash2, X } from 'lucide-react';
-import { formatRelativeTime } from '../format';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, MapPin, Pencil, Search, Trash2, X } from 'lucide-react';
+import { formatRelativeTime, spotThumbnailUrl } from '../format';
 import type { Spot } from '../types';
 
 interface AdminListModalProps {
@@ -10,9 +10,10 @@ interface AdminListModalProps {
   onSelectSpot: (spotId: string) => void;
   onMoveSpot: (spot: Spot) => void;
   onDeleteSpot: (spotId: string) => Promise<void>;
+  onApproveSpot?: (spotId: string) => Promise<void>;
 }
 
-type AdminFilter = 'ALL' | 'UNTITLED' | 'GONE';
+type AdminFilter = 'PENDING' | 'ALL' | 'UNTITLED' | 'GONE';
 
 export function AdminListModal({
   isOpen,
@@ -21,7 +22,12 @@ export function AdminListModal({
   onSelectSpot,
   onMoveSpot,
   onDeleteSpot,
+  onApproveSpot,
 }: AdminListModalProps) {
+  const pendingCount = spots.filter((spot) => spot.pending).length;
+  const hasPendingRef = useRef(false);
+  hasPendingRef.current = pendingCount > 0;
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<AdminFilter>('ALL');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -30,6 +36,8 @@ export function AdminListModal({
   useEffect(() => {
     if (!isOpen) return;
     setConfirmDeleteId(null);
+    // Open on the review queue when something is waiting.
+    if (hasPendingRef.current) setFilter('PENDING');
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -43,6 +51,7 @@ export function AdminListModal({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return spots.filter((spot) => {
+      if (filter === 'PENDING' && !spot.pending) return false;
       if (filter === 'UNTITLED' && spot.title) return false;
       if (filter === 'GONE') {
         const goneMs = spot.lastGoneAt ? Date.parse(spot.lastGoneAt) : 0;
@@ -99,11 +108,11 @@ export function AdminListModal({
           <div className="flex items-center gap-2">
             <h2
               id="admin-list-title"
-              className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#111111]"
+              className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#111111]"
             >
               Manage Pieces
             </h2>
-            <span className="font-mono text-[11px] text-[#666666] tabular-nums">
+            <span className="font-mono text-[12px] text-[#666666] tabular-nums">
               ({filtered.length}/{spots.length})
             </span>
           </div>
@@ -133,8 +142,8 @@ export function AdminListModal({
             />
           </div>
 
-          <div className="inline-flex border border-[#E2E2DF] rounded-[2px] divide-x divide-[#E2E2DF] font-mono text-[10px] uppercase tracking-[0.06em]">
-            {(['ALL', 'UNTITLED', 'GONE'] as const).map((tab) => (
+          <div className="inline-flex border border-[#E2E2DF] rounded-[2px] divide-x divide-[#E2E2DF] font-mono text-[12px] uppercase tracking-[0.06em]">
+            {(['PENDING', 'ALL', 'UNTITLED', 'GONE'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -145,7 +154,7 @@ export function AdminListModal({
                     : 'bg-[#FAF9F6] text-[#666666] hover:text-[#111111]'
                 }`}
               >
-                {tab}
+                {tab === 'PENDING' ? `Review (${pendingCount})` : tab}
               </button>
             ))}
           </div>
@@ -154,8 +163,8 @@ export function AdminListModal({
         {/* Scrollable Piece Rows */}
         <div className="overflow-y-auto flex-1 divide-y divide-[#E2E2DF]">
           {filtered.length === 0 ? (
-            <div className="p-8 text-center font-mono text-[11px] uppercase tracking-[0.06em] text-[#666666]">
-              No matching pieces
+            <div className="p-8 text-center font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
+              {filter === 'PENDING' ? 'Nothing waiting for review' : 'No matching pieces'}
             </div>
           ) : (
             filtered.map((spot) => {
@@ -185,7 +194,7 @@ export function AdminListModal({
                     aria-label={`Inspect ${spot.title || spot.id}`}
                   >
                     <img
-                      src={spot.imageUrl}
+                      src={spotThumbnailUrl(spot, 96)}
                       alt={spot.title || 'Piece thumbnail'}
                       loading="lazy"
                       className="w-full h-full object-cover"
@@ -204,13 +213,18 @@ export function AdminListModal({
                       >
                         {spot.title || 'Untitled Piece'}
                       </button>
+                      {spot.pending && (
+                        <span className="font-mono text-[12px] uppercase tracking-[0.06em] text-[#111111] border border-dashed border-[#111111] px-1 rounded-[2px] shrink-0">
+                          In review
+                        </span>
+                      )}
                       {isReportedGone && (
                         <span className="font-mono text-[9px] uppercase tracking-[0.06em] text-[#B91C1C] shrink-0">
                           GONE
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#666666] truncate">
+                    <div className="flex items-center gap-1.5 font-mono text-[12px] text-[#666666] truncate">
                       <span>/{spot.id}</span>
                       {spot.artist && (
                         <>
@@ -245,7 +259,7 @@ export function AdminListModal({
                         type="button"
                         disabled={isDeleting}
                         onClick={() => handleConfirmDelete(spot.id)}
-                        className="px-2 py-1 border border-[#B91C1C] bg-[#B91C1C] text-[#FAF9F6] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] cursor-pointer disabled:opacity-50"
+                        className="px-2 py-1 border border-[#B91C1C] bg-[#B91C1C] text-[#FAF9F6] rounded-[2px] font-mono text-[12px] uppercase tracking-[0.05em] cursor-pointer disabled:opacity-50"
                       >
                         {isDeleting ? '...' : 'Confirm'}
                       </button>
@@ -253,13 +267,29 @@ export function AdminListModal({
                         type="button"
                         disabled={isDeleting}
                         onClick={() => setConfirmDeleteId(null)}
-                        className="px-2 py-1 border border-[#E2E2DF] bg-[#FAF9F6] text-[#666666] hover:text-[#111111] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] cursor-pointer"
+                        className="px-2 py-1 border border-[#E2E2DF] bg-[#FAF9F6] text-[#666666] hover:text-[#111111] rounded-[2px] font-mono text-[12px] uppercase tracking-[0.05em] cursor-pointer"
                       >
                         Cancel
                       </button>
                     </div>
                   ) : (
                     <div className="flex items-center gap-1 shrink-0">
+                      {spot.pending && onApproveSpot && (
+                        <button
+                          type="button"
+                          disabled={approvingId === spot.id}
+                          onClick={async () => {
+                            setApprovingId(spot.id);
+                            await onApproveSpot(spot.id);
+                            setApprovingId(null);
+                          }}
+                          title="Approve: put it on the map"
+                          className="inline-flex items-center gap-1 h-7 px-2 border border-[#111111] rounded-[2px] bg-[#111111] text-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.05em] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <span>{approvingId === spot.id ? '...' : 'Approve'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

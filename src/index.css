@@ -68,3 +68,181 @@ body,
 .maplibregl-canvas:focus {
   outline: none;
 }
+
+/* ---------- Photo markers ---------- */
+
+.stillup-marker {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid #FAF9F6;
+  outline: 1px solid #E2E2DF;
+  border-radius: 2px;
+  background: #F1F0EC;
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    outline-color 180ms ease-out;
+}
+
+.stillup-marker img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 1px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.stillup-marker:hover,
+.stillup-marker:focus-visible {
+  transform: translateY(-2px);
+  outline-color: #111111;
+}
+
+.stillup-marker:focus-visible {
+  outline-width: 2px;
+}
+
+/* A cluster reads as a small stack of prints. */
+.stillup-marker[data-kind='cluster'] {
+  width: 52px;
+  height: 52px;
+}
+
+.stillup-marker[data-kind='cluster']::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  transform: translate(4px, 4px);
+  background: #FAF9F6;
+  border: 1px solid #E2E2DF;
+  border-radius: 2px;
+  z-index: -1;
+}
+
+.stillup-marker-count {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #111111;
+  color: #FAF9F6;
+  border: 1.5px solid #FAF9F6;
+  border-radius: 2px;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* New in the last three days: a small ink corner. */
+.stillup-marker-new {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 10px;
+  height: 10px;
+  background: #111111;
+  border: 1.5px solid #FAF9F6;
+  border-radius: 1px;
+}
+
+/* Waiting for review: only the uploader and admins see these. */
+.stillup-marker[data-pending='true'] {
+  outline-style: dashed;
+  outline-color: #111111;
+}
+
+.stillup-marker[data-pending='true'] img {
+  opacity: 0.7;
+}
+
+/* Reported gone: the print fades to grey. */
+.stillup-marker[data-gone='true'] {
+  outline-style: dashed;
+  outline-color: #B91C1C;
+}
+
+.stillup-marker[data-gone='true'] img {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+.stillup-marker[data-selected='true'] {
+  transform: scale(1.18);
+  outline: 2px solid #111111;
+}
+
+.is-picking .stillup-marker {
+  pointer-events: none;
+  opacity: 0.45;
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes stillup-drawer-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes stillup-rise-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes stillup-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes stillup-stamp {
+  0% { opacity: 0; transform: scale(1.9) rotate(-6deg); }
+  60% { opacity: 1; transform: scale(0.96) rotate(-2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(-2deg); }
+}
+
+/* Opacity only: MapLibre owns the transform on the marker wrapper. */
+@keyframes stillup-marker-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.stillup-rise-in {
+  animation: stillup-rise-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stillup-fade-in {
+  animation: stillup-fade-in 200ms ease-out both;
+}
+
+.stillup-stamp {
+  animation: stillup-stamp 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stillup-marker-wrap {
+  animation: stillup-marker-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (min-width: 768px) {
+  .stillup-drawer-in {
+    animation: stillup-drawer-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

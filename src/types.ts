@@ -23,6 +23,10 @@ export interface Spot {
   stillThereCount?: number;
   goneCount?: number;
   lastGoneAt?: string | null;
+  /** Set once an admin crops the photo: the untouched original, for re-cropping or reset. */
+  originalImageUrl?: string | null;
+  /** Uploaded but not yet approved by an admin. Hidden from the public map. */
+  pending?: boolean;
 }
 
 export function isFilterRange(value: string | null): value is FilterRange {

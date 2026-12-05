@@ -5,7 +5,7 @@ export const config = {
 };
 
 const BLOB_STORE_NAME = 'stillup-prod';
-const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,64}$/;
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,80}$/;
 
 function getSpotBlobStore(req: Request) {
   try {
@@ -28,7 +28,10 @@ export default async function handler(
   context: { params?: Record<string, string> }
 ): Promise<Response> {
   const rawId = context.params?.id || '';
-  const id = rawId.replace(/\.(jpe?g|png|webp)$/i, '');
+  // "<slug>--v<tag>.jpg" is a cropped version: same blob, new URL, so year-long caches refresh.
+  const id = rawId
+    .replace(/\.(jpe?g|png|webp)$/i, '')
+    .replace(/--v[a-z0-9]+$/i, '');
 
   if (!id || !SAFE_ID_REGEX.test(id)) {
     return new Response('Not found', { status: 404 });
@@ -37,11 +40,20 @@ export default async function handler(
   try {
     const url = new URL(req.url);
     const wantsOg = url.searchParams.get('og') === '1';
+    const wantsOriginal = url.searchParams.get('original') === '1';
     const store = getSpotBlobStore(req);
 
-    let result = wantsOg
-      ? await store.getWithMetadata(`og/${id}`, { type: 'arrayBuffer' })
-      : null;
+    // Try the asked-for variant first, then fall back to the served photo.
+    const keys = [
+      ...(wantsOriginal ? [`original/${id}`] : []),
+      ...(wantsOg ? [`og/${id}`] : []),
+    ];
+    let result: { data: ArrayBuffer; metadata: Record<string, unknown> } | null =
+      null;
+    for (const key of keys) {
+      result = await store.getWithMetadata(key, { type: 'arrayBuffer' });
+      if (result?.data) break;
+    }
 
     if (!result || !result.data) {
       result = await store.getWithMetadata(`image/${id}`, {

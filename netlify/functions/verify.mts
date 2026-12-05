@@ -184,7 +184,7 @@ export default async function handler(
     })) as Spot[] | null;
 
     const list = Array.isArray(saved) ? saved : INITIAL_SPOTS;
-    const idx = list.findIndex((s) => s.id === spotId);
+    const idx = list.findIndex((s) => s.id === spotId && !s.pending);
     if (idx === -1) {
       return jsonResponse({ error: 'Spot not found.' }, 404);
     }
