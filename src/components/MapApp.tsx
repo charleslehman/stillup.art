@@ -30,6 +30,7 @@ import {
   UploadModal,
   type UploadDraft,
 } from './UploadModal';
+import { apiUrl, shareOrigin } from '../platform';
 
 function isAdminEntryUrl(): boolean {
   if (typeof window === 'undefined') return false;
@@ -116,7 +117,7 @@ export function MapApp() {
 
     async function loadLiveSpots() {
       try {
-        const res = await fetch('/api/spots?range=ALL', {
+        const res = await fetch(apiUrl('/api/spots?range=ALL'), {
           cache: 'no-store',
         });
         const contentType = res.headers.get('content-type') || '';
@@ -368,7 +369,7 @@ export function MapApp() {
 
   const handleCopyArtistLink = async () => {
     if (!artistFilter) return;
-    const url = `${window.location.origin}/?artist=${encodeURIComponent(artistFilter)}`;
+    const url = `${shareOrigin()}/?artist=${encodeURIComponent(artistFilter)}`;
     try {
       await navigator.clipboard.writeText(url);
       setArtistLinkCopied(true);
@@ -652,10 +653,7 @@ export function MapApp() {
     setFitToSpots(null);
   }, []);
 
-  const origin =
-    typeof window !== 'undefined'
-      ? window.location.origin
-      : 'https://stillup.art';
+  const origin = shareOrigin();
 
   const pageTitle = selectedSpot
     ? `${

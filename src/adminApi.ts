@@ -1,4 +1,5 @@
 import type { Spot } from './types';
+import { apiUrl, isLocalDev } from './platform';
 
 const ADMIN_STORAGE_KEY = 'stillup-admin-passcode-v1';
 
@@ -26,11 +27,7 @@ export function writeStoredAdminPasscode(passcode: string | null): void {
 }
 
 function isLocalhost(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1'
-  );
+  return isLocalDev();
 }
 
 export interface AdminUpdatePayload {
@@ -52,7 +49,7 @@ export async function verifyAdminPasscode(
   passcode: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const res = await fetch('/api/admin', {
+    const res = await fetch(apiUrl('/api/admin'), {
       method: 'POST',
       headers: {
         'X-Admin-Passcode': passcode,
@@ -88,7 +85,7 @@ export async function updateSpotAsAdmin(
   { ok: true; spot: Spot; previousId: string } | { ok: false; error: string; unauthorized?: boolean }
 > {
   try {
-    const res = await fetch('/api/admin', {
+    const res = await fetch(apiUrl('/api/admin'), {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -163,7 +160,7 @@ export async function deleteSpotAsAdmin(
   { ok: true; deletedId: string } | { ok: false; error: string; unauthorized?: boolean }
 > {
   try {
-    const res = await fetch(`/api/admin?id=${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/admin?id=${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: {
         'X-Admin-Passcode': passcode,

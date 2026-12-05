@@ -1,3 +1,4 @@
+import { withNativeAppCors } from '../lib/cors.mts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDeployStore, getStore } from '@netlify/blobs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -195,7 +196,7 @@ interface PatchPayload {
   artistVerified?: boolean;
 }
 
-export default async function handler(
+async function handler(
   req: Request,
   context: { ip?: string }
 ): Promise<Response> {
@@ -547,3 +548,5 @@ export default async function handler(
 
   return jsonResponse({ error: 'Method not allowed.' }, 405);
 }
+
+export default withNativeAppCors(handler);

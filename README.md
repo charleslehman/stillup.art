@@ -71,6 +71,17 @@ npm run lint      # ESLint check
 
 Connect `charleslehman/stillup.art` to Netlify (build command `npm run build`, publish directory `dist`) and point `stillup.art` DNS in GoDaddy (`A @ -> 75.2.60.5`, `CNAME www -> <your-site>.netlify.app`).
 
+### Native app (Capacitor)
+
+The iOS app is the same Vite build inside a Capacitor shell (`capacitor.config.ts`, `ios/`). It has no backend of its own: `src/platform.ts` points API calls and uploaded photos at `https://stillup.art` (override with `VITE_API_ORIGIN`) and makes share links use the public site. `netlify/lib/cors.mts` answers the app's cross-origin requests.
+
+```bash
+npm run build:native   # Vite build, .js copy of the MapLibre worker, cap sync
+npm run ios            # the above, then open the project in Xcode
+```
+
+The shell serves `.mjs` with a MIME type module workers reject, so native builds load `maplibre-gl-worker.js`, a copy made by `build:native`.
+
 ### Admin Mode
 
 Set `ADMIN_PASSCODE` in Netlify → **Site configuration → Environment variables** and redeploy. Unlock Admin Mode from:

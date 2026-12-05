@@ -1,5 +1,6 @@
 import { formatCoordinates, formatExactDate } from './format';
 import type { Spot } from './types';
+import { imageSrc } from './platform';
 
 export type StoryTheme = 'paper' | 'dark';
 
@@ -114,7 +115,7 @@ export async function renderInstagramStoryBlob(
   }
 
   const palette = THEMES[theme];
-  const img = await loadImage(spot.imageUrl);
+  const img = await loadImage(imageSrc(spot.imageUrl));
 
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;

@@ -1,3 +1,4 @@
+import { withNativeAppCors } from '../lib/cors.mts';
 import { getDeployStore, getStore } from '@netlify/blobs';
 import { createClient } from '@supabase/supabase-js';
 import { INITIAL_SPOTS } from '../../src/data/initialSpots';
@@ -74,7 +75,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-export default async function handler(
+async function handler(
   req: Request,
   context: { ip?: string }
 ): Promise<Response> {
@@ -213,3 +214,5 @@ export default async function handler(
     return jsonResponse({ error: 'Failed to record verification.' }, 500);
   }
 }
+
+export default withNativeAppCors(handler);

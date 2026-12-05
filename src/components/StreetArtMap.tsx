@@ -4,10 +4,15 @@ import { Check, LocateFixed, Minus, Plus, X } from 'lucide-react';
 import { trackEvent } from '../analytics';
 import { formatCoordinates } from '../format';
 import type { Spot } from '../types';
+import { isNativeApp } from '../platform';
 
 const POSITRON_STYLE_URL =
   'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
-const MAPLIBRE_WORKER_URL = '/maplibre-gl-worker.mjs';
+// The app shell serves .mjs with a non-script MIME type, which module workers
+// reject, so native builds load a .js copy made by `npm run build:native`.
+const MAPLIBRE_WORKER_URL = isNativeApp
+  ? '/maplibre-gl-worker.js'
+  : '/maplibre-gl-worker.mjs';
 
 const DEFAULT_CENTER: [number, number] = [-97.7431, 30.2672];
 const DEFAULT_ZOOM = 12.2;

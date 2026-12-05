@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { MapPin, Pencil, Search, Trash2, X } from 'lucide-react';
 import { formatRelativeTime } from '../format';
 import type { Spot } from '../types';
+import { imageSrc } from '../platform';
 
 interface AdminListModalProps {
   isOpen: boolean;
@@ -185,7 +186,7 @@ export function AdminListModal({
                     aria-label={`Inspect ${spot.title || spot.id}`}
                   >
                     <img
-                      src={spot.imageUrl}
+                      src={imageSrc(spot.imageUrl)}
                       alt={spot.title || 'Piece thumbnail'}
                       loading="lazy"
                       className="w-full h-full object-cover"

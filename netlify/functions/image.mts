@@ -65,6 +65,8 @@ export default async function handler(
         'Content-Length': String(result.data.byteLength),
         'Cache-Control': 'public, max-age=31536000, immutable',
         'X-Content-Type-Options': 'nosniff',
+        // Photos are public; this lets the native apps draw them onto the Story card canvas.
+        'Access-Control-Allow-Origin': '*',
       },
     });
   } catch (error) {

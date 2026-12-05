@@ -8,6 +8,7 @@ import {
 } from '../exif';
 import { formatCoordinates, normalizeInstagramHandle } from '../format';
 import type { Spot } from '../types';
+import { apiUrl, isLocalDev } from '../platform';
 
 export interface UploadDraft {
   file: File | null;
@@ -776,7 +777,7 @@ export function UploadModal({
       if (draft.notes.trim()) formData.append('notes', draft.notes.trim());
       if (draft.takenAt) formData.append('takenAt', draft.takenAt);
 
-      const response = await fetch('/api/spots', {
+      const response = await fetch(apiUrl('/api/spots'), {
         method: 'POST',
         body: formData,
       });
@@ -803,8 +804,7 @@ export function UploadModal({
 
       if (
         (response.status === 404 || !contentType.includes('application/json')) &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1')
+        isLocalDev()
       ) {
         const dataUrl = await fileToDataUrl(draft.file);
         const nowIso = new Date().toISOString();

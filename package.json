@@ -7,10 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint src",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:native": "vite build && cp dist/maplibre-gl-worker.mjs dist/maplibre-gl-worker.js && cap sync",
+    "ios": "npm run build:native && cap open ios"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/ios": "^9.1.0",
     "@netlify/blobs": "^10.0.10",
     "@supabase/supabase-js": "^2.49.4",
     "browser-image-compression": "^2.0.2",
@@ -22,6 +26,7 @@
     "react-helmet-async": "^2.0.4"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.0",
     "@eslint/js": "^9.9.1",
     "@types/node": "^26.6.11",
     "@types/react": "^18.3.5",

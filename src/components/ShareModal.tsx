@@ -3,6 +3,7 @@ import { Check, Copy, Download, Instagram, Link2, Share2, X } from 'lucide-react
 import { trackEvent } from '../analytics';
 import { renderInstagramStoryBlob, type StoryTheme } from '../storyCard';
 import type { Spot } from '../types';
+import { shareOrigin } from '../platform';
 
 interface ShareModalProps {
   spot: Spot | null;
@@ -39,7 +40,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
   const [storyStatus, setStoryStatus] = useState<string | null>(null);
 
   const shareUrl = spot
-    ? `${window.location.origin}/${encodeURIComponent(spot.id)}`
+    ? `${shareOrigin()}/${encodeURIComponent(spot.id)}`
     : '';
 
   const generatePreview = useCallback(

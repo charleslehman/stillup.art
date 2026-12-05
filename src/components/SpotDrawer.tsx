@@ -28,6 +28,7 @@ import {
 } from '../format';
 import type { Spot } from '../types';
 import { ShareModal } from './ShareModal';
+import { apiUrl, imageSrc, isLocalDev } from '../platform';
 
 interface SpotDrawerProps {
   spot: Spot | null;
@@ -317,7 +318,7 @@ export function SpotDrawer({
     setVotingStatus(status);
 
     try {
-      const response = await fetch('/api/verify', {
+      const response = await fetch(apiUrl('/api/verify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ spotId: spot.id, status }),
@@ -342,8 +343,7 @@ export function SpotDrawer({
       // Local vite dev fallback without Netlify Functions
       if (
         (response.status === 404 || !contentType.includes('application/json')) &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1')
+        isLocalDev()
       ) {
         const nowIso = new Date().toISOString();
         const nextSpot: Spot =
@@ -960,7 +960,7 @@ export function SpotDrawer({
               className="w-full block cursor-zoom-in focus:outline-none"
             >
               <img
-                src={spot.imageUrl}
+                src={imageSrc(spot.imageUrl)}
                 alt={spot.title || 'Street art photograph'}
                 className="w-full max-h-[48dvh] md:max-h-[54dvh] object-contain mx-auto block"
               />
@@ -1365,7 +1365,7 @@ export function SpotDrawer({
             }`}
           >
             <img
-              src={spot.imageUrl}
+              src={imageSrc(spot.imageUrl)}
               alt={spot.title || 'Street art photograph'}
               draggable={false}
               onClick={handleImageClick}

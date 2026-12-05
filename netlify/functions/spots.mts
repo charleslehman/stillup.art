@@ -1,3 +1,4 @@
+import { withNativeAppCors } from '../lib/cors.mts';
 import { getDeployStore, getStore } from '@netlify/blobs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { INITIAL_SPOTS } from '../../src/data/initialSpots';
@@ -265,7 +266,7 @@ function jsonResponse(
   });
 }
 
-export default async function handler(
+async function handler(
   req: Request,
   context: { ip?: string }
 ): Promise<Response> {
@@ -537,3 +538,5 @@ export default async function handler(
 
   return jsonResponse({ error: 'Method not allowed.' }, 405);
 }
+
+export default withNativeAppCors(handler);
