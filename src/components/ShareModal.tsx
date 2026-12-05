@@ -241,7 +241,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E2DF]">
           <h2
             id="share-modal-title"
-            className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#111111]"
+            className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#111111]"
           >
             Share Piece
           </h2>
@@ -258,14 +258,14 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
         {/* Direct Link Strip */}
         <div className="p-4 border-b border-[#E2E2DF] space-y-2">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+            <span className="font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
               Direct link
             </span>
             {canNativeShare && (
               <button
                 type="button"
                 onClick={handleNativeShareLink}
-                className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666] hover:text-[#111111] cursor-pointer"
+                className="inline-flex items-center gap-1 font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666] hover:text-[#111111] cursor-pointer"
               >
                 <Share2 className="w-3 h-3" strokeWidth={1.5} />
                 <span>Share link</span>
@@ -279,14 +279,14 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
                 className="w-3.5 h-3.5 text-[#666666] shrink-0"
                 strokeWidth={1.5}
               />
-              <span className="font-mono text-[11px] text-[#111111] truncate">
+              <span className="font-mono text-[12px] text-[#111111] truncate">
                 stillup.art/{spot.id}
               </span>
             </div>
             <button
               type="button"
               onClick={handleCopyLink}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[11px] uppercase tracking-[0.04em] text-[#111111] transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.04em] text-[#111111] transition-colors cursor-pointer shrink-0"
             >
               {linkCopied ? (
                 <>
@@ -306,12 +306,12 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
         {/* Instagram Story Card Preview & Actions */}
         <div className="p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
               <Instagram className="w-3.5 h-3.5 text-[#111111]" strokeWidth={1.5} />
               <span>Instagram Story · 9:16</span>
             </span>
 
-            <div className="inline-flex border border-[#E2E2DF] rounded-[2px] divide-x divide-[#E2E2DF] font-mono text-[10px] uppercase tracking-[0.06em]">
+            <div className="inline-flex border border-[#E2E2DF] rounded-[2px] divide-x divide-[#E2E2DF] font-mono text-[12px] uppercase tracking-[0.06em]">
               <button
                 type="button"
                 onClick={() => setTheme('paper')}
@@ -341,7 +341,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
           <div className="flex justify-center bg-[#F1F0EC] border border-[#E2E2DF] rounded-[2px] p-3">
             <div className="w-[180px] sm:w-[196px] aspect-[9/16] bg-[#FAF9F6] border border-[#E2E2DF] flex items-center justify-center overflow-hidden">
               {rendering ? (
-                <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#666666]">
+                <span className="font-mono text-[12px] uppercase tracking-[0.06em] text-[#666666]">
                   Rendering...
                 </span>
               ) : previewUrl ? (
@@ -351,7 +351,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
                   className="w-full h-full object-contain block"
                 />
               ) : (
-                <span className="px-3 text-center text-[11px] text-[#B91C1C]">
+                <span className="px-3 text-center text-[12px] text-[#B91C1C]">
                   {renderError || 'Preview unavailable'}
                 </span>
               )}
@@ -387,7 +387,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
 
           {spot.artistInstagram && (
             <div className="flex items-center justify-between gap-2 px-2.5 py-2 border border-[#E2E2DF] bg-[#F1F0EC]/60 rounded-[2px]">
-              <span className="font-mono text-[11px] text-[#666666] truncate">
+              <span className="font-mono text-[12px] text-[#666666] truncate">
                 Tag artist:{' '}
                 <span className="text-[#111111]">@{spot.artistInstagram}</span>
               </span>
@@ -402,7 +402,7 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
                     window.setTimeout(() => setHandleCopied(false), 2000);
                   }
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[10px] uppercase tracking-[0.04em] text-[#111111] cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] font-mono text-[12px] uppercase tracking-[0.04em] text-[#111111] cursor-pointer shrink-0"
               >
                 {handleCopied ? (
                   <>
@@ -420,11 +420,11 @@ export function ShareModal({ spot, isOpen, onClose }: ShareModalProps) {
           )}
 
           {storyStatus ? (
-            <p className="text-[11px] leading-relaxed text-[#111111]">
+            <p className="text-[12px] leading-relaxed text-[#111111]">
               {storyStatus}
             </p>
           ) : (
-            <p className="text-[11px] leading-relaxed text-[#666666]">
+            <p className="text-[12px] leading-relaxed text-[#666666]">
               Copies <span className="font-mono text-[#111111]">stillup.art/{spot.id}</span> automatically — add a <span className="text-[#111111]">Link sticker</span> in Instagram Stories and paste to link straight back to this piece.
             </p>
           )}

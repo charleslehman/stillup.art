@@ -1,4 +1,5 @@
 import type { FilterRange, Spot } from './types';
+import { WEB_ORIGIN, isLocalDev, isNativeApp } from './platform';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -179,4 +180,80 @@ export function spotMatchesArtist(spot: Spot, artistQuery: string): boolean {
     .replace(/^@+/, '')
     .toLowerCase();
   return artistNorm === needle || igNorm === needle;
+}
+
+const NEW_SPOT_MS = 3 * DAY_MS;
+
+/** A "gone" vote is newer than the last "still up" vote. */
+export function isSpotReportedGone(spot: Spot): boolean {
+  if ((spot.goneCount ?? 0) <= 0 || !spot.lastGoneAt) return false;
+  const goneMs = Date.parse(spot.lastGoneAt);
+  if (Number.isNaN(goneMs)) return false;
+  const verifiedMs = Date.parse(spot.lastVerifiedAt || spot.createdAt);
+  return goneMs > (Number.isNaN(verifiedMs) ? 0 : verifiedMs);
+}
+
+/** Logged in the last three days. */
+export function isSpotNew(spot: Spot, nowMs = Date.now()): boolean {
+  const created = Date.parse(spot.createdAt);
+  return !Number.isNaN(created) && nowMs - created < NEW_SPOT_MS;
+}
+
+/**
+ * Square, cropped thumbnail from the Netlify Image CDN (~4 KB).
+ * Local dev and remote (Supabase) images fall back to the original file.
+ */
+export function spotThumbnailUrl(spot: Spot, size = 112): string {
+  if (spot.imageUrl.startsWith('http')) return spot.imageUrl;
+  if (isLocalDev()) return spot.imageUrl;
+  const path = /\.(jpe?g|png|webp)$/i.test(spot.imageUrl)
+    ? spot.imageUrl
+    : `${spot.imageUrl}.jpg`;
+  // The Image CDN only exists on the site, so the app shell asks it there.
+  return `${isNativeApp ? WEB_ORIGIN : ''}/.netlify/images?url=${encodeURIComponent(path)}&w=${size}&h=${size}&fit=cover&fm=jpg&q=70`;
+}
+
+const MY_PENDING_KEY = 'stillup-my-pending-v1';
+const MY_PENDING_TTL_MS = 12 * HOUR_MS;
+
+/** Pieces this device uploaded that are still waiting for review. */
+export function readMyPendingSpots(nowMs = Date.now()): Spot[] {
+  try {
+    const raw = window.localStorage.getItem(MY_PENDING_KEY);
+    const list = raw ? (JSON.parse(raw) as { spot: Spot; savedAt: number }[]) : [];
+    return list
+      .filter((entry) => entry?.spot?.id && nowMs - entry.savedAt < MY_PENDING_TTL_MS)
+      .map((entry) => ({ ...entry.spot, pending: true }));
+  } catch {
+    return [];
+  }
+}
+
+export function writeMyPendingSpots(spots: Spot[]): void {
+  try {
+    const now = Date.now();
+    const previous = new Map(
+      (JSON.parse(window.localStorage.getItem(MY_PENDING_KEY) || '[]') as {
+        spot: Spot;
+        savedAt: number;
+      }[]).map((entry) => [entry.spot.id, entry.savedAt])
+    );
+    window.localStorage.setItem(
+      MY_PENDING_KEY,
+      JSON.stringify(
+        spots.map((spot) => ({ spot, savedAt: previous.get(spot.id) ?? now }))
+      )
+    );
+  } catch {
+    // Private mode: the piece still shows for this session.
+  }
+}
+
+/**
+ * Server list wins. Pending pieces we hold locally (our own uploads, or the
+ * admin's review queue) stay until the server returns them.
+ */
+export function mergeServerSpots(server: Spot[], local: Spot[]): Spot[] {
+  const ids = new Set(server.map((spot) => spot.id));
+  return [...local.filter((spot) => spot.pending && !ids.has(spot.id)), ...server];
 }

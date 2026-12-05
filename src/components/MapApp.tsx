@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Check, Link2, List, LogOut, Plus, Shield, X } from 'lucide-react';
+import { Check, Info, Link2, List, LogOut, Plus, Shield, X } from 'lucide-react';
 import {
   deleteSpotAsAdmin,
+  fetchAllSpotsAsAdmin,
   readStoredAdminPasscode,
+  replaceSpotPhotoAsAdmin,
   updateSpotAsAdmin,
   writeStoredAdminPasscode,
   type AdminUpdatePayload,
@@ -16,7 +18,10 @@ import {
   formatDistance,
   getFilterCutoffDate,
   haversineMeters,
+  mergeServerSpots,
+  readMyPendingSpots,
   spotMatchesArtist,
+  writeMyPendingSpots,
 } from '../format';
 import type { FilterRange, Spot } from '../types';
 import { AboutModal } from './AboutModal';
@@ -44,6 +49,31 @@ function readArtistFromUrl(): string | null {
   return raw || null;
 }
 
+const INTRO_STORAGE_KEY = 'stillup-intro-v1';
+
+function readIntroSeen(): boolean {
+  try {
+    return window.localStorage.getItem(INTRO_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeIntroSeen(): void {
+  try {
+    window.localStorage.setItem(INTRO_STORAGE_KEY, '1');
+  } catch {
+    // Private mode: the intro just shows again next visit.
+  }
+}
+
+const EMPTY_RANGE_COPY: Record<FilterRange, string> = {
+  '24H': 'Nothing logged in the last 24 hours.',
+  '7D': 'Nothing logged in the last 7 days.',
+  '30D': 'Nothing logged in the last 30 days.',
+  ALL: 'Nothing logged yet.',
+};
+
 function readSpotIdFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
 
@@ -69,7 +99,10 @@ function readSpotIdFromUrl(): string | null {
 }
 
 export function MapApp() {
-  const [spots, setSpots] = useState<Spot[]>(INITIAL_SPOTS);
+  // Includes this device's own uploads that are still waiting for review.
+  const [spots, setSpots] = useState<Spot[]>(() =>
+    mergeServerSpots(INITIAL_SPOTS, readMyPendingSpots())
+  );
   const [filterRange, setFilterRange] = useState<FilterRange>('ALL');
   const [artistFilter, setArtistFilter] = useState<string | null>(() =>
     readArtistFromUrl()
@@ -79,6 +112,14 @@ export function MapApp() {
     readSpotIdFromUrl()
   );
   const [browseOrder, setBrowseOrder] = useState<string[]>([]);
+  const [justLoggedId, setJustLoggedId] = useState<string | null>(null);
+  const [showIntro, setShowIntro] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      !readIntroSeen() &&
+      !readSpotIdFromUrl() &&
+      !isAdminEntryUrl()
+  );
   const [fitToSpots, setFitToSpots] = useState<Spot[] | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -125,7 +166,13 @@ export function MapApp() {
 
         const data = (await res.json()) as { spots?: Spot[] };
         if (!cancelled && Array.isArray(data.spots)) {
-          setSpots(data.spots);
+          const serverSpots = data.spots;
+          setSpots((prev) => mergeServerSpots(serverSpots, prev));
+          // Anything the server now returns has been approved.
+          const serverIds = new Set(serverSpots.map((s) => s.id));
+          writeMyPendingSpots(
+            readMyPendingSpots().filter((s) => !serverIds.has(s.id))
+          );
 
           const deepId = readSpotIdFromUrl();
           if (deepId) {
@@ -155,6 +202,29 @@ export function MapApp() {
       cancelled = true;
     };
   }, []);
+
+  // Admins also see pieces waiting for review.
+  useEffect(() => {
+    if (!adminPasscode) return;
+    let cancelled = false;
+    fetchAllSpotsAsAdmin(adminPasscode).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setSpots((prev) => mergeServerSpots(result.spots, prev));
+      } else if (result.unauthorized) {
+        writeStoredAdminPasscode(null);
+        setAdminPasscode(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminPasscode]);
+
+  const pendingSpots = useMemo(
+    () => spots.filter((spot) => spot.pending),
+    [spots]
+  );
 
   const filteredSpots = useMemo(() => {
     const cutoff = getFilterCutoffDate(filterRange);
@@ -261,7 +331,8 @@ export function MapApp() {
     }
     if (enteringAdmin) {
       if (readStoredAdminPasscode()) {
-        setAdminListOpen(true);
+        // A link to one piece (like the review email) opens that piece, not the list.
+        if (!id) setAdminListOpen(true);
       } else {
         setAdminAuthOpen(true);
       }
@@ -289,11 +360,21 @@ export function MapApp() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [adminPasscode]);
 
+  const dismissIntro = useCallback(() => {
+    setShowIntro(false);
+    writeIntroSeen();
+  }, []);
+
   const handleSelectSpot = useCallback(
     (spotId: string | null) => {
       setSelectedSpotId(spotId);
+      setJustLoggedId(null);
       syncUrl(spotId);
       if (spotId) {
+        setShowIntro((prev) => {
+          if (prev) writeIntroSeen();
+          return false;
+        });
         setBrowseOrder(buildNearbyWalkOrder(filteredSpotsRef.current, spotId));
         const target = spotsRef.current.find((s) => s.id === spotId);
         trackEvent('stillup-spot-open', {
@@ -322,6 +403,7 @@ export function MapApp() {
 
       setBrowseOrder(activeBrowseIds);
       setSelectedSpotId(nextId);
+      setJustLoggedId(null);
       syncUrl(nextId);
       setFlyToCoords({
         latitude: nextSpot.latitude,
@@ -510,11 +592,15 @@ export function MapApp() {
 
   const handleUploaded = (newSpot: Spot) => {
     setSpots((prev) => [newSpot, ...prev]);
+    if (newSpot.pending) {
+      writeMyPendingSpots([newSpot, ...readMyPendingSpots()]);
+    }
     setUploadOpen(false);
     setIsPickingLocation(false);
     resetUploadDraft();
 
     handleSelectSpot(newSpot.id);
+    setJustLoggedId(newSpot.id);
     setFlyToCoords({
       latitude: newSpot.latitude,
       longitude: newSpot.longitude,
@@ -585,6 +671,32 @@ export function MapApp() {
           zoom: 15.5,
         });
       }
+      return { ok: true };
+    },
+    [adminPasscode, handleSpotUpdated]
+  );
+
+  const handleAdminReplacePhoto = useCallback(
+    async (
+      spot: Spot,
+      change:
+        | { action: 'crop'; file: File; ogFile: File | null }
+        | { action: 'reset' }
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!adminPasscode) {
+        setAdminAuthOpen(true);
+        return { ok: false, error: 'Admin session expired.' };
+      }
+      const result = await replaceSpotPhotoAsAdmin(adminPasscode, spot, change);
+      if (!result.ok) {
+        if (result.unauthorized) {
+          writeStoredAdminPasscode(null);
+          setAdminPasscode(null);
+          setAdminAuthOpen(true);
+        }
+        return { ok: false, error: result.error };
+      }
+      handleSpotUpdated(result.spot);
       return { ok: true };
     },
     [adminPasscode, handleSpotUpdated]
@@ -776,8 +888,8 @@ export function MapApp() {
             />
 
             {artistFilter && (
-              <div className="inline-flex items-center bg-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#E2E2DF] font-mono text-[10px] leading-none uppercase tracking-[0.06em]">
-                <span className="px-2.5 py-2 text-[#111111] max-w-[180px] truncate">
+              <div className="inline-flex items-stretch h-11 sm:h-9 bg-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#E2E2DF] text-[13px] leading-none">
+                <span className="inline-flex items-center px-2.5 text-[#111111] max-w-[200px] truncate">
                   Artist: {artistFilter}
                 </span>
                 <button
@@ -785,7 +897,7 @@ export function MapApp() {
                   onClick={handleCopyArtistLink}
                   title="Copy artist filter link"
                   aria-label="Copy artist filter link"
-                  className="inline-flex items-center gap-1 px-2 py-2 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
                 >
                   {artistLinkCopied ? (
                     <>
@@ -801,9 +913,9 @@ export function MapApp() {
                   onClick={handleClearArtistFilter}
                   title="Clear artist filter"
                   aria-label="Clear artist filter"
-                  className="inline-flex items-center justify-center px-2 py-2 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center px-3 text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
                 >
-                  <X className="w-3 h-3" strokeWidth={1.5} />
+                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                 </button>
               </div>
             )}
@@ -821,9 +933,9 @@ export function MapApp() {
             <button
               type="button"
               onClick={handleOpenUpload}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#111111] text-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-[12px] leading-none hover:bg-[#111111]/90 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-11 sm:h-9 px-3.5 bg-[#111111] text-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-[14px] sm:text-[13px] leading-none hover:bg-[#111111]/90 transition-colors cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
               <span>Log piece</span>
             </button>
           </div>
@@ -837,13 +949,15 @@ export function MapApp() {
                 setAboutOpen(true);
                 trackEvent('stillup-about-open');
               }}
-              className="px-2.5 py-2 bg-[#FAF9F6] border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] font-mono text-[11px] leading-none uppercase tracking-[0.06em] text-[#666666] hover:text-[#111111] transition-colors cursor-pointer"
+              aria-label="About Still Up"
+              className="inline-flex items-center gap-1.5 h-11 sm:h-9 px-3 bg-[#FAF9F6] border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-[14px] font-semibold tracking-[-0.01em] leading-none text-[#111111] transition-colors cursor-pointer"
             >
-              About
+              <span>Still Up</span>
+              <Info className="w-3.5 h-3.5 text-[#666666]" strokeWidth={1.5} />
             </button>
 
             {isAdmin && (
-              <div className="inline-flex items-center bg-[#111111] text-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#FAF9F6]/20 font-mono text-[10px] leading-none uppercase tracking-[0.06em]">
+              <div className="inline-flex items-center bg-[#111111] text-[#FAF9F6] border border-[#111111] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] divide-x divide-[#FAF9F6]/20 font-mono text-[12px] leading-none uppercase tracking-[0.06em]">
                 <span className="inline-flex items-center gap-1 px-2 py-2">
                   <Shield className="w-3 h-3" strokeWidth={1.5} />
                   <span>Admin</span>
@@ -856,6 +970,23 @@ export function MapApp() {
                   <List className="w-3 h-3" strokeWidth={1.5} />
                   <span>Manage ({spots.length})</span>
                 </button>
+                {pendingSpots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = pendingSpots[0];
+                      handleSelectSpot(next.id);
+                      setFlyToCoords({
+                        latitude: next.latitude,
+                        longitude: next.longitude,
+                        zoom: 15.5,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-2 bg-[#FAF9F6] text-[#111111] hover:bg-[#FAF9F6]/90 transition-colors cursor-pointer"
+                  >
+                    <span>Review ({pendingSpots.length})</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleAdminSignOut}
@@ -870,7 +1001,86 @@ export function MapApp() {
           </div>
         )}
 
+        {!isPickingLocation && !selectedSpot && filteredSpots.length === 0 && (
+          <div className="fixed z-20 inset-x-0 top-1/2 -translate-y-1/2 flex justify-center px-4 pointer-events-none">
+            <div
+              role="status"
+              className="pointer-events-auto w-full max-w-[320px] bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4 stillup-rise-in"
+            >
+              <p className="text-[15px] font-medium leading-snug text-[#111111]">
+                {artistFilter
+                  ? `Nothing by ${artistFilter} here yet.`
+                  : EMPTY_RANGE_COPY[filterRange]}
+              </p>
+              <p className="mt-1 text-[13px] leading-snug text-[#666666]">
+                Walked past something good? Log it and it shows up here.
+              </p>
+              <div className="mt-3 flex gap-2">
+                {(filterRange !== 'ALL' || artistFilter) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (artistFilter) handleClearArtistFilter();
+                      handleFilterChange('ALL');
+                    }}
+                    className="flex-1 h-11 sm:h-9 px-3 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer"
+                  >
+                    Show all pieces
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenUpload}
+                  className="flex-1 h-11 sm:h-9 px-3 border border-[#111111] rounded-[2px] bg-[#111111] text-[13px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer"
+                >
+                  Log a piece
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showIntro &&
+          !isPickingLocation &&
+          !selectedSpot &&
+          !uploadOpen &&
+          filteredSpots.length > 0 && (
+            <div
+              role="dialog"
+              aria-label="Welcome to Still Up"
+              className="fixed z-20 left-3 right-3 top-[64px] sm:top-auto sm:left-4 sm:right-auto sm:bottom-16 sm:w-[340px] bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4 stillup-rise-in"
+            >
+              <p className="text-[16px] font-medium leading-snug text-[#111111]">
+                Street art, logged by the people walking past it.
+              </p>
+              <p className="mt-1.5 text-[14px] leading-snug text-[#666666]">
+                Tap a photo to see the piece and say if it&apos;s still up.
+                Found one? Log it before it gets painted over.
+              </p>
+              <div className="mt-3.5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={dismissIntro}
+                  className="flex-1 h-11 sm:h-9 px-3 border border-[#E2E2DF] hover:border-[#111111] rounded-[2px] bg-[#FAF9F6] text-[13px] text-[#111111] transition-colors cursor-pointer"
+                >
+                  Look around
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissIntro();
+                    handleOpenUpload();
+                  }}
+                  className="flex-1 h-11 sm:h-9 px-3 border border-[#111111] rounded-[2px] bg-[#111111] text-[13px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer"
+                >
+                  Log a piece
+                </button>
+              </div>
+            </div>
+          )}
+
         <SpotDrawer
+          justLogged={Boolean(justLoggedId && justLoggedId === selectedSpot?.id)}
           spot={movingSpot ? null : selectedSpot}
           onClose={() => handleSelectSpot(null)}
           onSpotUpdated={handleSpotUpdated}
@@ -883,6 +1093,7 @@ export function MapApp() {
           onAdminSave={handleAdminSave}
           onAdminMovePin={handleAdminStartMovePin}
           onAdminDelete={handleAdminDelete}
+          onAdminReplacePhoto={isAdmin ? handleAdminReplacePhoto : undefined}
         />
 
         <AboutModal
@@ -906,6 +1117,9 @@ export function MapApp() {
           onClose={() => setAdminListOpen(false)}
           onSelectSpot={handleSelectSpotFromList}
           onMoveSpot={handleAdminStartMovePin}
+          onApproveSpot={async (id) => {
+            await handleAdminSave({ id, approve: true });
+          }}
           onDeleteSpot={async (id) => {
             await handleAdminDelete(id);
           }}

@@ -36,18 +36,18 @@ export function AboutModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="about-modal-title"
-      className="fixed inset-0 z-40 bg-[#111111]/30 flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-40 bg-[#111111]/30 flex items-center justify-center p-3 sm:p-4 stillup-fade-in"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="w-full max-w-[380px] bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px]">
+      <div className="w-full max-w-[380px] bg-[#FAF9F6] border border-[#E2E2DF] rounded-[2px] stillup-rise-in">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E2DF]">
           <h2
             id="about-modal-title"
-            className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#111111]"
+            className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#111111]"
           >
             About Still Up
           </h2>
@@ -55,7 +55,7 @@ export function AboutModal({
             type="button"
             onClick={onClose}
             aria-label="Close about dialog"
-            className="inline-flex items-center justify-center w-7 h-7 border border-[#E2E2DF] rounded-[2px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 border border-[#E2E2DF] rounded-[2px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
@@ -67,16 +67,17 @@ export function AboutModal({
             walking past them.
           </p>
           <p>
-            Tap any dot to inspect a piece up close, share a direct link, or
-            verify whether it&apos;s still up.
+            Tap a photo on the map to see the piece, share it, or say whether
+            it&apos;s still up.
           </p>
           <p>
-            Use <span className="font-medium text-[#111111]">+ Log piece</span>{' '}
-            to add a find using live camera GPS, photo EXIF, or the map pin.
+            Found one? Tap{' '}
+            <span className="font-medium text-[#111111]">Log piece</span>, take
+            a photo, and it&apos;s pinned where you&apos;re standing.
           </p>
         </div>
 
-        <div className="px-4 py-2.5 border-t border-[#E2E2DF] flex items-center justify-between font-mono text-[10px] tracking-[0.04em] text-[#666666]">
+        <div className="px-4 py-2.5 border-t border-[#E2E2DF] flex items-center justify-between font-mono text-[12px] tracking-[0.04em] text-[#666666]">
           <div className="flex items-center gap-2">
             <span>STILLUP.ART</span>
             {onOpenAdmin && (

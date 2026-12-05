@@ -29,6 +29,10 @@ export interface Spot {
   artistSourceUrl?: string | null;
   /** When the automatic artist lookup last ran for this piece. */
   artistLookupAt?: string | null;
+  /** Set once an admin crops the photo: the untouched original, for re-cropping or reset. */
+  originalImageUrl?: string | null;
+  /** Uploaded but not yet approved by an admin. Hidden from the public map. */
+  pending?: boolean;
 }
 
 export function isFilterRange(value: string | null): value is FilterRange {

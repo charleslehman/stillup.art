@@ -11,6 +11,7 @@ import {
   type FilterRange,
   type Spot,
 } from '../../src/types';
+import { notifyNewSpot } from '../lib/notifyNewSpot';
 
 export const config = {
   path: '/api/spots',
@@ -268,7 +269,7 @@ function jsonResponse(
 
 async function handler(
   req: Request,
-  context: { ip?: string }
+  context: { ip?: string; waitUntil?: (promise: Promise<unknown>) => void }
 ): Promise<Response> {
   const url = new URL(req.url);
   const { publicClient, adminClient } = getSupabaseClients();
@@ -295,7 +296,9 @@ async function handler(
         }
 
         const blobSpots = await readBlobSpots(req);
-        const found = blobSpots.find((s) => s.id === spotId) ?? null;
+        // Pieces waiting for review don't exist publicly: no deep link, no share preview.
+        const found =
+          blobSpots.find((s) => s.id === spotId && !s.pending) ?? null;
         return jsonResponse(
           { spot: found, mode: 'blobs' },
           found ? 200 : 404
@@ -325,7 +328,10 @@ async function handler(
 
       const blobSpots = await readBlobSpots(req);
       return jsonResponse({
-        spots: filterAndSort(blobSpots, range),
+        spots: filterAndSort(
+          blobSpots.filter((s) => !s.pending),
+          range
+        ),
         mode: 'blobs',
       });
     } catch (error) {
@@ -508,6 +514,8 @@ async function handler(
         stillThereCount: 0,
         goneCount: 0,
         lastGoneAt: null,
+        // Held for admin review before it appears on the public map.
+        pending: true,
       };
 
       const updated = [newSpot, ...existing].slice(0, 500);
@@ -525,6 +533,14 @@ async function handler(
           console.warn('[POST /api/spots] Could not start artist lookup:', error);
         });
       }
+
+      // Email the admin. Never blocks or fails the upload.
+      const notification = notifyNewSpot(
+        newSpot,
+        process.env.URL || url.origin
+      ).catch(() => {});
+      if (context.waitUntil) context.waitUntil(notification);
+      else await notification;
 
       return jsonResponse({ spot: newSpot, mode: 'blobs' }, 201);
     } catch (error) {

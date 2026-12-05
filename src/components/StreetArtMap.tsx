@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { Check, LocateFixed, Minus, Plus, X } from 'lucide-react';
 import { trackEvent } from '../analytics';
-import { formatCoordinates } from '../format';
+import {
+  formatCoordinates,
+  isSpotNew,
+  isSpotReportedGone,
+  spotThumbnailUrl,
+} from '../format';
 import type { Spot } from '../types';
 import { isNativeApp } from '../platform';
 
@@ -21,11 +26,83 @@ const SOURCE_ID = 'spots-source';
 const USER_SOURCE_ID = 'user-location-source';
 const USER_HALO_LAYER_ID = 'user-location-halo';
 const USER_DOT_LAYER_ID = 'user-location-dot';
+// Invisible circle layers keep the clustered source loaded. The visible markers are photos.
 const CLUSTER_LAYER_ID = 'spots-clusters';
-const CLUSTER_COUNT_LAYER_ID = 'spots-cluster-count';
 const UNCLUSTERED_LAYER_ID = 'spots-unclustered';
-const SELECTED_RING_LAYER_ID = 'spots-selected-ring';
-const SELECTED_DOT_LAYER_ID = 'spots-selected-dot';
+const SELECT_ZOOM = 15.5;
+
+interface MarkerEntry {
+  marker: maplibregl.Marker;
+  button: HTMLButtonElement;
+  sig: string;
+  spotId: string | null;
+}
+
+/** Map padding that keeps the selected piece clear of the drawer or sheet. */
+function drawerPadding(): maplibregl.PaddingOptions {
+  if (window.innerWidth >= 768) {
+    return { top: 0, bottom: 0, left: 0, right: 416 };
+  }
+  return { top: 0, bottom: Math.round(window.innerHeight * 0.5), left: 0, right: 0 };
+}
+
+function buildMarkerElement(options: {
+  spot: Spot;
+  count: number;
+  gone: boolean;
+  fresh: boolean;
+}): { wrap: HTMLDivElement; button: HTMLButtonElement } {
+  const { spot, count, gone, fresh } = options;
+  const pending = count === 0 && Boolean(spot.pending);
+  const wrap = document.createElement('div');
+  wrap.className = 'stillup-marker-wrap';
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'stillup-marker';
+  button.dataset.kind = count > 0 ? 'cluster' : 'spot';
+  if (gone) button.dataset.gone = 'true';
+  if (pending) button.dataset.pending = 'true';
+  const name = spot.title || 'Untitled piece';
+  button.setAttribute(
+    'aria-label',
+    count > 0
+      ? `${count} pieces here. Zoom in`
+      : `${name}${spot.artist ? ` by ${spot.artist}` : ''}${gone ? ', reported gone' : ''}${pending ? ', in review' : ''}`
+  );
+
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  img.loading = 'lazy';
+  img.draggable = false;
+  img.src = spotThumbnailUrl(spot);
+  img.addEventListener(
+    'error',
+    () => {
+      if (img.src !== new URL(spot.imageUrl, window.location.href).href) {
+        img.src = spot.imageUrl;
+      }
+    },
+    { once: true }
+  );
+  button.appendChild(img);
+
+  if (count > 0) {
+    const badge = document.createElement('span');
+    badge.className = 'stillup-marker-count';
+    badge.textContent = count > 99 ? '99+' : String(count);
+    button.appendChild(badge);
+  } else if (fresh && !gone && !pending) {
+    const dot = document.createElement('span');
+    dot.className = 'stillup-marker-new';
+    dot.title = 'New this week';
+    button.appendChild(dot);
+  }
+
+  wrap.appendChild(button);
+  return { wrap, button };
+}
 
 interface StreetArtMapProps {
   spots: Spot[];
@@ -81,6 +158,7 @@ function spotsToGeoJson(spots: Spot[]): GeoJSON.FeatureCollection {
       properties: {
         id: spot.id,
         title: spot.title ?? '',
+        createdMs: Date.parse(spot.createdAt) || 0,
       },
     })),
   };
@@ -128,6 +206,10 @@ export function StreetArtMap({
   const onUserLocationRef = useRef(onUserLocation);
   onUserLocationRef.current = onUserLocation;
 
+  const markersRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const markerClickAtRef = useRef(0);
+  const syncMarkersRef = useRef<() => void>(() => {});
+
   const [crosshairCoords, setCrosshairCoords] = useState<{
     latitude: number;
     longitude: number;
@@ -156,6 +238,11 @@ export function StreetArtMap({
       pitchWithRotate: false,
       dragRotate: false,
     });
+
+    // A linked piece opens with its drawer, so centre it in the visible part of the map.
+    if (initialFocusSpot) {
+      map.jumpTo({ center: startCenter, zoom: startZoom, padding: drawerPadding() });
+    }
 
     map.addControl(
       new maplibregl.AttributionControl({ compact: true }),
@@ -220,8 +307,12 @@ export function StreetArtMap({
         type: 'geojson',
         data: spotsToGeoJson(spotsRef.current),
         cluster: true,
-        clusterMaxZoom: 14,
-        clusterRadius: 42,
+        clusterMaxZoom: 15,
+        clusterRadius: 56,
+        // The newest piece in a cluster becomes its cover photo.
+        clusterProperties: {
+          newest: ['max', ['get', 'createdMs']],
+        },
       });
 
       map.addLayer({
@@ -229,36 +320,7 @@ export function StreetArtMap({
         type: 'circle',
         source: SOURCE_ID,
         filter: ['has', 'point_count'],
-        paint: {
-          'circle-color': '#111111',
-          'circle-radius': [
-            'step',
-            ['get', 'point_count'],
-            14,
-            10,
-            17,
-            30,
-            21,
-          ],
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#FAF9F6',
-        },
-      });
-
-      map.addLayer({
-        id: CLUSTER_COUNT_LAYER_ID,
-        type: 'symbol',
-        source: SOURCE_ID,
-        filter: ['has', 'point_count'],
-        layout: {
-          'text-field': '{point_count_abbreviated}',
-          'text-font': ['Montserrat SemiBold', 'Open Sans Bold', 'Noto Sans Regular'],
-          'text-size': 11,
-          'text-allow-overlap': true,
-        },
-        paint: {
-          'text-color': '#FAF9F6',
-        },
+        paint: { 'circle-radius': 1, 'circle-opacity': 0 },
       });
 
       map.addLayer({
@@ -266,122 +328,159 @@ export function StreetArtMap({
         type: 'circle',
         source: SOURCE_ID,
         filter: ['!', ['has', 'point_count']],
-        paint: {
-          'circle-color': '#111111',
-          'circle-radius': 6,
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#FAF9F6',
-        },
+        paint: { 'circle-radius': 1, 'circle-opacity': 0 },
       });
 
-      map.addLayer({
-        id: SELECTED_RING_LAYER_ID,
-        type: 'circle',
-        source: SOURCE_ID,
-        filter: [
-          'all',
-          ['!', ['has', 'point_count']],
-          ['==', ['get', 'id'], selectedSpotIdRef.current ?? ''],
-        ],
-        paint: {
-          'circle-color': '#FAF9F6',
-          'circle-radius': 11,
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#111111',
-        },
-      });
-
-      map.addLayer({
-        id: SELECTED_DOT_LAYER_ID,
-        type: 'circle',
-        source: SOURCE_ID,
-        filter: [
-          'all',
-          ['!', ['has', 'point_count']],
-          ['==', ['get', 'id'], selectedSpotIdRef.current ?? ''],
-        ],
-        paint: {
-          'circle-color': '#111111',
-          'circle-radius': 5,
-        },
-      });
-
-      map.on('click', CLUSTER_LAYER_ID, async (event) => {
-        if (isPickingRef.current) return;
-        const features = map.queryRenderedFeatures(event.point, {
-          layers: [CLUSTER_LAYER_ID],
+      const selectFromMarker = (spot: Spot) => {
+        onSelectSpotRef.current(spot.id);
+        map.easeTo({
+          center: [spot.longitude, spot.latitude],
+          zoom: Math.max(map.getZoom(), SELECT_ZOOM),
+          padding: drawerPadding(),
+          duration: 450,
         });
-        const cluster = features[0];
-        if (!cluster) return;
+      };
 
-        const clusterId = cluster.properties?.cluster_id;
-        const pointCount = Number(cluster.properties?.point_count ?? 0);
-        const source = map.getSource(SOURCE_ID) as maplibregl.GeoJSONSource;
-        if (typeof clusterId !== 'number' || !source) return;
-
-        trackEvent('stillup-cluster-click', { count: pointCount });
-
+      const expandCluster = async (
+        clusterId: number,
+        count: number,
+        coords: [number, number]
+      ) => {
+        trackEvent('stillup-cluster-click', { count });
+        const source = map.getSource(SOURCE_ID) as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (!source) return;
         try {
           const zoom = await source.getClusterExpansionZoom(clusterId);
-          const coords = (cluster.geometry as GeoJSON.Point).coordinates as [
-            number,
-            number,
-          ];
           map.easeTo({
             center: coords,
-            zoom: Math.min(zoom + 0.5, 17),
+            zoom: Math.min(zoom + 0.5, 18),
             duration: 450,
           });
         } catch {
           // Ignore cluster zoom failure
         }
-      });
+      };
 
-      map.on('click', UNCLUSTERED_LAYER_ID, (event) => {
-        if (isPickingRef.current) return;
-        const feature = event.features?.[0];
-        const id = feature?.properties?.id;
-        if (typeof id === 'string') {
-          const coords = (feature?.geometry as GeoJSON.Point)
-            ?.coordinates as [number, number] | undefined;
-          onSelectSpotRef.current(id);
-          if (coords) {
-            const isDesktop = window.innerWidth >= 768;
-            map.easeTo({
-              center: coords,
-              zoom: Math.max(map.getZoom(), 14.5),
-              padding: isDesktop
-                ? { top: 0, bottom: 0, left: 0, right: 416 }
-                : { top: 0, bottom: 260, left: 0, right: 0 },
-              duration: 450,
-            });
+      const syncMarkers = () => {
+        if (!mapLoadedRef.current) return;
+        const spotsNow = spotsRef.current;
+        const byId = new Map(spotsNow.map((spot) => [spot.id, spot]));
+        const byCreated = new Map(
+          spotsNow.map((spot) => [Date.parse(spot.createdAt) || 0, spot])
+        );
+        const seen = new Set<string>();
+
+        const place = (
+          key: string,
+          spot: Spot,
+          coords: [number, number],
+          count: number,
+          clusterId: number | null
+        ) => {
+          if (seen.has(key)) return;
+          seen.add(key);
+          const gone = count === 0 && isSpotReportedGone(spot);
+          const fresh = isSpotNew(spot);
+          const sig = `${spot.id}|${spot.imageUrl}|${spot.pending ? 'p' : ''}|${count}|${gone}|${fresh}|${coords.join(',')}`;
+          const existing = markersRef.current.get(key);
+          if (existing?.sig === sig) return;
+          existing?.marker.remove();
+
+          const { wrap, button } = buildMarkerElement({ spot, count, gone, fresh });
+          button.addEventListener('click', (event) => {
+            event.stopPropagation();
+            markerClickAtRef.current = Date.now();
+            if (isPickingRef.current) return;
+            if (clusterId !== null) {
+              expandCluster(clusterId, count, coords);
+            } else {
+              selectFromMarker(spot);
+            }
+          });
+          const marker = new maplibregl.Marker({ element: wrap, anchor: 'center' })
+            .setLngLat(coords)
+            .addTo(map);
+          markersRef.current.set(key, {
+            marker,
+            button,
+            sig,
+            spotId: clusterId === null ? spot.id : null,
+          });
+        };
+
+        for (const feature of map.querySourceFeatures(SOURCE_ID)) {
+          if (feature.geometry.type !== 'Point') continue;
+          const props = feature.properties ?? {};
+          const coords = feature.geometry.coordinates as [number, number];
+          if (props.cluster) {
+            const cover = byCreated.get(Number(props.newest));
+            if (!cover) continue;
+            place(
+              `c:${props.cluster_id}`,
+              cover,
+              coords,
+              Number(props.point_count ?? 0),
+              Number(props.cluster_id)
+            );
+          } else {
+            const spot = byId.get(String(props.id));
+            if (spot) place(`s:${spot.id}`, spot, coords, 0, null);
           }
         }
+
+        // The open piece always shows, even while its neighbours are still clustered.
+        const selected = selectedSpotIdRef.current
+          ? byId.get(selectedSpotIdRef.current)
+          : undefined;
+        if (selected) {
+          place(
+            `s:${selected.id}`,
+            selected,
+            [selected.longitude, selected.latitude],
+            0,
+            null
+          );
+        }
+
+        for (const [key, entry] of markersRef.current) {
+          if (!seen.has(key)) {
+            entry.marker.remove();
+            markersRef.current.delete(key);
+          }
+        }
+
+        for (const entry of markersRef.current.values()) {
+          const isSelected =
+            entry.spotId !== null && entry.spotId === selectedSpotIdRef.current;
+          if (isSelected) {
+            entry.button.dataset.selected = 'true';
+          } else {
+            delete entry.button.dataset.selected;
+          }
+          entry.marker.getElement().style.zIndex = isSelected ? '3' : '';
+        }
+      };
+      syncMarkersRef.current = syncMarkers;
+
+      map.on('idle', syncMarkers);
+      map.on('moveend', syncMarkers);
+      map.on('sourcedata', (event) => {
+        if (event.sourceId === SOURCE_ID && event.isSourceLoaded) syncMarkers();
       });
 
       map.on('click', (event) => {
         if (isPickingRef.current) return;
-        const hits = map.queryRenderedFeatures(event.point, {
-          layers: [CLUSTER_LAYER_ID, UNCLUSTERED_LAYER_ID],
-        });
-        if (hits.length === 0 && selectedSpotIdRef.current) {
+        if (Date.now() - markerClickAtRef.current < 400) return;
+        if (event.originalEvent.target instanceof Element &&
+          event.originalEvent.target.closest('.stillup-marker')) {
+          return;
+        }
+        if (selectedSpotIdRef.current) {
           onSelectSpotRef.current(null);
         }
       });
-
-      const setPointer = () => {
-        if (!isPickingRef.current) {
-          map.getCanvas().style.cursor = 'pointer';
-        }
-      };
-      const resetCursor = () => {
-        map.getCanvas().style.cursor = isPickingRef.current ? 'crosshair' : '';
-      };
-
-      map.on('mouseenter', CLUSTER_LAYER_ID, setPointer);
-      map.on('mouseleave', CLUSTER_LAYER_ID, resetCursor);
-      map.on('mouseenter', UNCLUSTERED_LAYER_ID, setPointer);
-      map.on('mouseleave', UNCLUSTERED_LAYER_ID, resetCursor);
 
       if ('geolocation' in navigator) {
         const applyUserPos = (
@@ -433,8 +532,11 @@ export function StreetArtMap({
       updateCrosshair();
     });
 
+    const markers = markersRef.current;
     return () => {
       mapLoadedRef.current = false;
+      for (const entry of markers.values()) entry.marker.remove();
+      markers.clear();
       map.remove();
       mapRef.current = null;
     };
@@ -462,24 +564,14 @@ export function StreetArtMap({
     if (source) {
       source.setData(spotsToGeoJson(spots));
     }
+    syncMarkersRef.current();
   }, [spots]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoadedRef.current) return;
 
-    const filter: maplibregl.FilterSpecification = [
-      'all',
-      ['!', ['has', 'point_count']],
-      ['==', ['get', 'id'], selectedSpotId ?? ''],
-    ];
-
-    if (map.getLayer(SELECTED_RING_LAYER_ID)) {
-      map.setFilter(SELECTED_RING_LAYER_ID, filter);
-    }
-    if (map.getLayer(SELECTED_DOT_LAYER_ID)) {
-      map.setFilter(SELECTED_DOT_LAYER_ID, filter);
-    }
+    syncMarkersRef.current();
   }, [selectedSpotId]);
 
   useEffect(() => {
@@ -511,13 +603,10 @@ export function StreetArtMap({
     const map = mapRef.current;
     if (!map || !flyToCoords) return;
 
-    const isDesktop = window.innerWidth >= 768;
     map.flyTo({
       center: [flyToCoords.longitude, flyToCoords.latitude],
-      zoom: flyToCoords.zoom ?? 15.5,
-      padding: isDesktop
-        ? { top: 0, bottom: 0, left: 0, right: 416 }
-        : { top: 0, bottom: 260, left: 0, right: 0 },
+      zoom: flyToCoords.zoom ?? SELECT_ZOOM,
+      padding: drawerPadding(),
       duration: 750,
     });
     onFlyToComplete();
@@ -591,7 +680,7 @@ export function StreetArtMap({
   };
 
   return (
-    <div className="relative w-full h-full">
+    <div className={`relative w-full h-full ${isPickingLocation ? 'is-picking' : ''}`}>
       <div ref={containerRef} className="w-full h-full" />
 
       {isPickingLocation && (
@@ -612,7 +701,7 @@ export function StreetArtMap({
               <span className="text-[12px] text-[#666666] truncate">
                 {pickLabel || 'Drag map to position crosshair'}
               </span>
-              <span className="font-mono text-[11px] text-[#111111] tabular-nums shrink-0">
+              <span className="font-mono text-[12px] text-[#111111] tabular-nums shrink-0">
                 {formatCoordinates(
                   crosshairCoords.latitude,
                   crosshairCoords.longitude
@@ -625,7 +714,7 @@ export function StreetArtMap({
                 type="button"
                 disabled={pickBusy}
                 onClick={onCancelPicking}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 h-11 sm:h-9 px-3.5 border border-[#E2E2DF] rounded-[2px] bg-[#FAF9F6] text-[12px] text-[#666666] hover:text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-50"
               >
                 <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>Cancel</span>
@@ -634,7 +723,7 @@ export function StreetArtMap({
                 type="button"
                 disabled={pickBusy}
                 onClick={() => onConfirmLocation(crosshairCoords)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[12px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 h-11 sm:h-9 px-3.5 border border-[#111111] rounded-[2px] bg-[#111111] text-[12px] text-[#FAF9F6] hover:bg-[#111111]/90 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>{pickBusy ? 'Saving...' : pickConfirmLabel || 'Set Location'}</span>
@@ -656,7 +745,7 @@ export function StreetArtMap({
             type="button"
             onClick={handleZoomIn}
             aria-label="Zoom in"
-            className="w-9 h-9 flex items-center justify-center text-[#111111] hover:bg-[#F2F1ED] transition-colors cursor-pointer"
+            className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center text-[#111111] hover:bg-[#F2F1ED] transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" strokeWidth={1.5} />
           </button>
@@ -664,7 +753,7 @@ export function StreetArtMap({
             type="button"
             onClick={handleZoomOut}
             aria-label="Zoom out"
-            className="w-9 h-9 flex items-center justify-center text-[#111111] hover:bg-[#F2F1ED] transition-colors cursor-pointer"
+            className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center text-[#111111] hover:bg-[#F2F1ED] transition-colors cursor-pointer"
           >
             <Minus className="w-4 h-4" strokeWidth={1.5} />
           </button>
@@ -673,7 +762,7 @@ export function StreetArtMap({
             onClick={handleLocateMe}
             aria-label="Center on my location"
             title="Center on my location"
-            className={`w-9 h-9 flex items-center justify-center hover:bg-[#F2F1ED] transition-colors cursor-pointer ${
+            className={`w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center hover:bg-[#F2F1ED] transition-colors cursor-pointer ${
               locating ? 'text-[#666666]' : 'text-[#111111]'
             }`}
           >
