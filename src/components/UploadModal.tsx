@@ -80,6 +80,54 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+type LibraryPlatform = 'ios' | 'android' | 'desktop';
+
+function libraryPlatform(): LibraryPlatform {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  const iOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (iOS) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  return 'desktop';
+}
+
+interface GpsFix {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  timestamp: number;
+}
+
+function gpsFixFromPosition(position: GeolocationPosition): GpsFix {
+  return {
+    latitude: Number(position.coords.latitude.toFixed(6)),
+    longitude: Number(position.coords.longitude.toFixed(6)),
+    accuracy: Number.isFinite(position.coords.accuracy)
+      ? Math.round(position.coords.accuracy)
+      : 50,
+    timestamp: Date.now(),
+  };
+}
+
+const STALE_FIX_MS = 120_000;
+
+// A fresh cell-tower fix must not replace a GPS lock just because the lock is a few seconds old.
+function shouldKeepFix(prev: GpsFix | null, next: GpsFix): boolean {
+  if (!prev) return true;
+  if (next.accuracy + 8 < prev.accuracy) return true;
+  const age = next.timestamp - prev.timestamp;
+  if (next.accuracy <= prev.accuracy + 20 && age >= 8_000) return true;
+  // A precise fix that old may be from somewhere else. Any fresh reading beats it.
+  if (age > STALE_FIX_MS) return true;
+  return false;
+}
+
+function freshFix(fix: GpsFix | null): GpsFix | null {
+  return fix && Date.now() - fix.timestamp <= STALE_FIX_MS ? fix : null;
+}
+
 function locationSourceTag(
   source: UploadDraft['locationSource']
 ): string {
@@ -125,10 +173,54 @@ export function UploadModal({
       : null
   );
   const awaitingLiveGpsRef = useRef(false);
+  const processingFileRef = useRef(false);
   const onUserLocationRef = useRef(onUserLocation);
   onUserLocationRef.current = onUserLocation;
   const onUpdateDraftRef = useRef(onUpdateDraft);
   onUpdateDraftRef.current = onUpdateDraft;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const submittingRef = useRef(false);
+  const noteGpsFixRef = useRef<
+    (
+      position: GeolocationPosition,
+      applyToDraft: boolean,
+      force?: boolean
+    ) => void
+  >(() => {});
+
+  // force is the "Use my location" button: the user asked, so the fix always lands,
+  // even over a map, search or EXIF pin.
+  noteGpsFixRef.current = (position, applyToDraft, force = false) => {
+    const next = gpsFixFromPosition(position);
+    if (!force && !shouldKeepFix(latestGpsRef.current, next)) return;
+    latestGpsRef.current = next;
+    // Decoding the camera photo is already on the main thread. Skip React and the map until it finishes.
+    if (processingFileRef.current && !force) return;
+    setGpsAccuracyMeters(next.accuracy);
+    onUserLocationRef.current?.({
+      latitude: next.latitude,
+      longitude: next.longitude,
+    });
+    if (!force && (!applyToDraft || !awaitingLiveGpsRef.current)) return;
+    onUpdateDraftRef.current((d) => {
+      if (
+        !force &&
+        (d.locationSource === 'exif' ||
+          d.locationSource === 'map' ||
+          d.locationSource === 'search')
+      ) {
+        return d;
+      }
+      return {
+        ...d,
+        latitude: next.latitude,
+        longitude: next.longitude,
+        locationSource: 'device',
+      };
+    });
+    setLocatingDevice(false);
+  };
 
   const [processingFile, setProcessingFile] = useState(false);
   const [locatingDevice, setLocatingDevice] = useState(false);
@@ -140,6 +232,7 @@ export function UploadModal({
   const [searchResults, setSearchResults] = useState<PlaceResult[]>([]);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  submittingRef.current = submitting;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [detectingNeighborhood, setDetectingNeighborhood] = useState(false);
   const lastGeocodedCoordsRef = useRef<string | null>(null);
@@ -237,7 +330,8 @@ export function UploadModal({
     }
   }, [userLocation]);
 
-  // Pre-warm GPS continuously while the upload modal is open so live camera photos get instant coordinates
+  // One GPS watch while the modal is open. Extra requests used to stack with the map's
+  // own fix and with the camera handoff, and iOS drops that pile when the camera opens.
   useEffect(() => {
     if (!isOpen) {
       awaitingLiveGpsRef.current = false;
@@ -250,82 +344,57 @@ export function UploadModal({
     setSearchMessage(null);
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting) {
-        onClose();
+      if (event.key === 'Escape' && !submittingRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
 
-    let watchId: number | null = null;
-    if ('geolocation' in navigator) {
-      const acceptPosition = (position: GeolocationPosition) => {
-        const lat = Number(position.coords.latitude.toFixed(6));
-        const lng = Number(position.coords.longitude.toFixed(6));
-        const acc = Number.isFinite(position.coords.accuracy)
-          ? Math.round(position.coords.accuracy)
-          : 50;
-        const now = Date.now();
-
-        const prev = latestGpsRef.current;
-        const isStale = !prev || now - prev.timestamp > 25_000;
-        const isMoreAccurate = !prev || acc <= prev.accuracy + 10;
-
-        if (isStale || isMoreAccurate) {
-          latestGpsRef.current = {
-            latitude: lat,
-            longitude: lng,
-            accuracy: acc,
-            timestamp: now,
-          };
-          setGpsAccuracyMeters(acc);
-          onUserLocationRef.current?.({ latitude: lat, longitude: lng });
-
-          // If a live camera photo is waiting for GPS (or refining a coarse device GPS fix), update automatically
-          if (awaitingLiveGpsRef.current) {
-            onUpdateDraftRef.current((d) => {
-              if (
-                d.locationSource === 'exif' ||
-                d.locationSource === 'map' ||
-                d.locationSource === 'search'
-              ) {
-                return d;
-              }
-              return {
-                ...d,
-                latitude: lat,
-                longitude: lng,
-                locationSource: 'device',
-              };
-            });
-            setLocatingDevice(false);
-          }
-        }
+    if (!('geolocation' in navigator)) {
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
       };
-
-      // Fast low-accuracy warm fix (usually <500ms via Wi-Fi/cell)
-      if (!latestGpsRef.current) {
-        navigator.geolocation.getCurrentPosition(
-          acceptPosition,
-          () => {},
-          { enableHighAccuracy: false, timeout: 5000, maximumAge: 120_000 }
-        );
-      }
-
-      // Continuous high-accuracy watch while modal is open (including while user is in camera app)
-      watchId = navigator.geolocation.watchPosition(
-        acceptPosition,
-        () => {},
-        { enableHighAccuracy: true, timeout: 20_000, maximumAge: 15_000 }
-      );
     }
+
+    const onFix = (position: GeolocationPosition) => {
+      noteGpsFixRef.current(position, true);
+    };
+
+    if (!latestGpsRef.current) {
+      navigator.geolocation.getCurrentPosition(onFix, () => {}, {
+        enableHighAccuracy: false,
+        timeout: 5000,
+        maximumAge: 120_000,
+      });
+    }
+
+    const watchId = navigator.geolocation.watchPosition(onFix, () => {}, {
+      enableHighAccuracy: true,
+      maximumAge: 10_000,
+    });
+
+    // The native camera suspends the page, and the watch does not always resume.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!awaitingLiveGpsRef.current) return;
+      const prev = latestGpsRef.current;
+      const weak =
+        !prev || Date.now() - prev.timestamp > 20_000 || prev.accuracy > 40;
+      if (!weak) return;
+      navigator.geolocation.getCurrentPosition(onFix, () => {}, {
+        enableHighAccuracy: true,
+        timeout: 12_000,
+        maximumAge: 5_000,
+      });
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      if (watchId !== null && 'geolocation' in navigator) {
-        navigator.geolocation.clearWatch(watchId);
-      }
+      document.removeEventListener('visibilitychange', onVisible);
+      navigator.geolocation.clearWatch(watchId);
     };
-  }, [isOpen, onClose, submitting]);
+  }, [isOpen]);
 
   if (!isOpen) {
     return null;
@@ -340,51 +409,21 @@ export function UploadModal({
     }
 
     setLocatingDevice(true);
-    let resolved = false;
+    let settled = false;
     let failures = 0;
+    const needed = showErrors ? 2 : 1;
 
     const onSuccess = (position: GeolocationPosition) => {
-      const lat = Number(position.coords.latitude.toFixed(6));
-      const lng = Number(position.coords.longitude.toFixed(6));
-      const acc = Number.isFinite(position.coords.accuracy)
-        ? Math.round(position.coords.accuracy)
-        : 50;
-
-      const prev = latestGpsRef.current;
-      if (!resolved || !prev || acc <= prev.accuracy + 5) {
-        resolved = true;
-        latestGpsRef.current = {
-          latitude: lat,
-          longitude: lng,
-          accuracy: acc,
-          timestamp: Date.now(),
-        };
-        setGpsAccuracyMeters(acc);
-        onUserLocation?.({ latitude: lat, longitude: lng });
-        onUpdateDraft((d) => {
-          if (
-            !showErrors &&
-            (d.locationSource === 'exif' ||
-              d.locationSource === 'map' ||
-              d.locationSource === 'search')
-          ) {
-            return d;
-          }
-          return {
-            ...d,
-            latitude: lat,
-            longitude: lng,
-            locationSource: 'device',
-          };
-        });
-        setSearchResults([]);
-        setLocatingDevice(false);
-      }
+      // The first answer to a button press always lands. The second only if it is better.
+      noteGpsFixRef.current(position, true, showErrors && !settled);
+      settled = true;
+      setSearchResults([]);
+      setLocatingDevice(false);
     };
 
     const onError = () => {
       failures += 1;
-      if (failures >= 2 && !resolved) {
+      if (failures >= needed && !settled) {
         setLocatingDevice(false);
         if (showErrors) {
           setErrorMessage(
@@ -394,7 +433,16 @@ export function UploadModal({
       }
     };
 
-    // Race fast network/cached fix against high-accuracy GPS so we never stall or time out early
+    // The camera path asks once. The button can take a fast cached fix and then refine it.
+    if (!showErrors) {
+      navigator.geolocation.getCurrentPosition(onSuccess, onError, {
+        enableHighAccuracy: true,
+        timeout: 12_000,
+        maximumAge: 5_000,
+      });
+      return;
+    }
+
     navigator.geolocation.getCurrentPosition(onSuccess, onError, {
       enableHighAccuracy: false,
       timeout: 5000,
@@ -409,28 +457,7 @@ export function UploadModal({
 
   const handleOpenCamera = () => {
     awaitingLiveGpsRef.current = true;
-    // Kick GPS before handing off to the native camera so a fresh fix is ready when the user returns
-    if ('geolocation' in navigator && !latestGpsRef.current) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-          const acc = Number.isFinite(pos.coords.accuracy)
-            ? Math.round(pos.coords.accuracy)
-            : 50;
-          latestGpsRef.current = {
-            latitude: lat,
-            longitude: lng,
-            accuracy: acc,
-            timestamp: Date.now(),
-          };
-          setGpsAccuracyMeters(acc);
-          onUserLocation?.({ latitude: lat, longitude: lng });
-        },
-        () => {},
-        { enableHighAccuracy: false, timeout: 4000, maximumAge: 120_000 }
-      );
-    }
+    if (!latestGpsRef.current) setLocatingDevice(true);
     cameraInputRef.current?.click();
   };
 
@@ -457,10 +484,14 @@ export function UploadModal({
     }
 
     setProcessingFile(true);
+    processingFileRef.current = true;
     try {
-      // Run EXIF read and main compression in parallel to cut mobile wait time
+      // Give the camera pipeline a moment to release its buffers before we decode.
+      if (isLiveCapture) {
+        await new Promise((resolve) => window.setTimeout(resolve, 100));
+      }
       const [exif, compressed] = await Promise.all([
-        extractExifData(file),
+        extractExifData(file, { headerOnly: isLiveCapture }),
         compressSpotImage(file),
       ]);
 
@@ -474,7 +505,7 @@ export function UploadModal({
 
       const nextPreviewUrl = URL.createObjectURL(compressed);
       const hasExifCoords = exif.latitude !== null && exif.longitude !== null;
-      const warmGps = latestGpsRef.current;
+      const warmGps = freshFix(latestGpsRef.current);
 
       let needsLiveGpsFallback = false;
 
@@ -519,7 +550,11 @@ export function UploadModal({
           latitude: nextLat,
           longitude: nextLng,
           locationSource: nextSource,
-          exifStatus: exif.exifStatus,
+          exifStatus: isLiveCapture
+            ? hasExifCoords
+              ? 'gps'
+              : null
+            : exif.exifStatus,
           takenAt: exif.takenAt,
         };
       });
@@ -543,17 +578,46 @@ export function UploadModal({
         requestLiveGpsWithFallback(false);
       }
 
-      // Generate compact <220KB OG preview thumbnail in the background without blocking UI
-      compressOgThumbnail(compressed).then((ogThumb) => {
-        if (!ogThumb) return;
-        onUpdateDraftRef.current((prev) =>
-          prev.file === compressed ? { ...prev, ogFile: ogThumb } : prev
-        );
-      });
+      // Let the preview paint before a second decode builds the share thumbnail.
+      window.setTimeout(() => {
+        compressOgThumbnail(compressed).then((ogThumb) => {
+          if (!ogThumb) return;
+          onUpdateDraftRef.current((prev) =>
+            prev.file === compressed ? { ...prev, ogFile: ogThumb } : prev
+          );
+        });
+      }, 400);
     } catch {
       setErrorMessage('Could not process that image. Please try another file.');
     } finally {
+      processingFileRef.current = false;
       setProcessingFile(false);
+      if (isLiveCapture && awaitingLiveGpsRef.current) {
+        const fix = freshFix(latestGpsRef.current);
+        if (fix) {
+          setGpsAccuracyMeters(fix.accuracy);
+          onUserLocationRef.current?.({
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+          });
+          onUpdateDraftRef.current((d) => {
+            if (
+              d.locationSource === 'exif' ||
+              d.locationSource === 'map' ||
+              d.locationSource === 'search'
+            ) {
+              return d;
+            }
+            return {
+              ...d,
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+              locationSource: 'device',
+            };
+          });
+          setLocatingDevice(false);
+        }
+      }
     }
   };
 
@@ -781,6 +845,9 @@ export function UploadModal({
   };
 
   const hasCoords = draft.latitude !== null && draft.longitude !== null;
+  const platform = libraryPlatform();
+  const phoneLeftLocationOff =
+    !hasCoords && draft.file && draft.exifStatus === 'gps_stripped';
 
   return (
     <div
@@ -888,8 +955,10 @@ export function UploadModal({
                   <span className="text-[13px] text-[#111111]">
                     {processingFile ? 'Processing...' : 'Choose photo'}
                   </span>
-                  <span className="font-mono text-[10px] text-[#666666]">
-                    Reads photo EXIF
+                  <span className="font-mono text-[10px] text-[#666666] text-center leading-snug">
+                    {platform === 'ios'
+                      ? 'Turn Location on in Options'
+                      : 'Reads photo EXIF'}
                   </span>
                 </button>
               </div>
@@ -917,7 +986,9 @@ export function UploadModal({
                     ? 'Locating via GPS...'
                     : draft.file
                       ? draft.exifStatus === 'gps_stripped'
-                        ? 'Phone stripped GPS'
+                        ? platform === 'ios'
+                          ? 'Location left off'
+                          : 'Location removed'
                         : 'No GPS in photo'
                       : 'Waiting for photo'}
                 </span>
@@ -926,9 +997,13 @@ export function UploadModal({
 
             {!hasCoords && draft.file && !locatingDevice && (
               <p className="text-[11px] leading-snug text-[#666666]">
-                {draft.exifStatus === 'gps_stripped'
-                  ? 'Your phone browser removed GPS when sharing from the gallery. Search an address, pick on the map, or choose from Files to keep EXIF GPS.'
-                  : 'Search an address or drop a pin on the map to place this piece.'}
+                {phoneLeftLocationOff && platform === 'ios'
+                  ? 'iPhone shares the photo without its location unless you allow it. Tap Replace, then Options, and turn Location on. To keep it on: Settings → Privacy & Security → Photos → Safari → Options → Include Location.'
+                  : phoneLeftLocationOff && platform === 'android'
+                    ? 'Android removes location from photos passed to the browser. Search an address or drop a pin. The same photo uploaded from a computer still has its GPS.'
+                    : phoneLeftLocationOff
+                      ? 'This photo arrived without its location. Search an address or drop a pin on the map.'
+                      : 'Search an address or drop a pin on the map to place this piece.'}
               </p>
             )}
 

@@ -216,13 +216,115 @@ function coordsFromXmpText(
   return null;
 }
 
+const HEADER_SCAN_BYTES = 512 * 1024;
+
+function readJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 9 < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return null;
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 1 >= bytes.length) return null;
+    const length = (bytes[offset] << 8) | bytes[offset + 1];
+    if (length < 2 || offset + length > bytes.length) return null;
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      if (width > 0 && height > 0 && width <= 20_000 && height <= 20_000) {
+        return { width, height };
+      }
+      return null;
+    }
+    offset += length;
+  }
+  return null;
+}
+
 /**
- * Extracts EXIF/XMP GPS coordinates and capture timestamp from the full file buffer
- * prior to image compression (avoids exifr's 40KB chunked cutoff and adds WebP/XMP support).
+ * Decode straight to the upload size when the browser can resize during decode.
+ * A 12–48MP camera photo otherwise expands to a full bitmap on the main thread
+ * and, next to the map, gets the tab killed.
  */
-export async function extractExifData(file: File): Promise<ExtractedExif> {
+async function compressDownscaled(
+  file: File,
+  maxEdge: number
+): Promise<File | null> {
+  if (typeof createImageBitmap !== 'function') return null;
+
+  const isJpeg = file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name);
+  // Width only: the header size is pre-rotation, and the browser rotates before it
+  // resizes. Passing both squashes portrait shots. The canvas pass below caps the long edge.
+  let resize: { resizeWidth: number } | null = null;
+  if (isJpeg) {
+    const head = new Uint8Array(
+      await file.slice(0, HEADER_SCAN_BYTES).arrayBuffer()
+    );
+    const size = readJpegSize(head);
+    if (size) {
+      const scale = Math.min(1, maxEdge / Math.max(size.width, size.height));
+      resize = {
+        resizeWidth: Math.max(1, Math.round(size.width * scale)),
+      };
+    }
+  }
+
+  let bitmap: ImageBitmap;
   try {
-    const buffer = await file.arrayBuffer();
+    bitmap = resize
+      ? await createImageBitmap(file, {
+          resizeWidth: resize.resizeWidth,
+          resizeQuality: 'medium',
+        })
+      : await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+
+  try {
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((result) => resolve(result), 'image/jpeg', 0.85);
+    });
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob) return null;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'spot';
+    return new File([blob], `${baseName}.jpg`, {
+      type: 'image/jpeg',
+      lastModified: Date.now(),
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+/**
+ * Extracts EXIF/XMP GPS coordinates and capture timestamp from the file buffer
+ * prior to image compression (avoids exifr's 40KB chunked cutoff and adds WebP/XMP support).
+ * headerOnly reads the JPEG header. Live camera shots use it: iOS strips their GPS,
+ * and scanning the whole file on the main thread freezes the page.
+ */
+export async function extractExifData(
+  file: File,
+  options?: { headerOnly?: boolean }
+): Promise<ExtractedExif> {
+  try {
+    const buffer = options?.headerOnly
+      ? await file.slice(0, 128 * 1024).arrayBuffer()
+      : await file.arrayBuffer();
     let coords: { latitude: number; longitude: number } | null = null;
     let takenAt: string | null = null;
     let hadOtherExif = false;
@@ -286,10 +388,15 @@ export async function extractExifData(file: File): Promise<ExtractedExif> {
       coords = coordsFromParsed(gpsOnly);
     }
 
-    // 4. Binary "Exif\0\0" marker scan (catches non-standard/multi-APP1/MPF layouts)
-    if (!coords && buffer.byteLength <= 25 * 1024 * 1024) {
-      const bytes = new Uint8Array(buffer);
-      for (let i = 0; i < bytes.length - 14; i++) {
+    // 4. Header marker scan. GPS lives in APP1, not in the compressed image bytes.
+    if (!options?.headerOnly && !coords) {
+      const bytes = new Uint8Array(
+        buffer,
+        0,
+        Math.min(buffer.byteLength, HEADER_SCAN_BYTES)
+      );
+      const scanEnd = Math.max(0, bytes.length - 14);
+      for (let i = 0; i < scanEnd; i++) {
         if (
           bytes[i] === 0x45 &&
           bytes[i + 1] === 0x78 &&
@@ -316,9 +423,14 @@ export async function extractExifData(file: File): Promise<ExtractedExif> {
       }
     }
 
-    // 5. Raw XMP XML scan fallback across the buffer
-    if (!coords && buffer.byteLength <= 25 * 1024 * 1024) {
-      const rawText = new TextDecoder('latin1').decode(buffer);
+    // 5. XMP in the header only. Decoding the whole photo as text copies it again.
+    if (!options?.headerOnly && !coords) {
+      const header = new Uint8Array(
+        buffer,
+        0,
+        Math.min(buffer.byteLength, HEADER_SCAN_BYTES)
+      );
+      const rawText = new TextDecoder('latin1').decode(header);
       const xmpStart = rawText.indexOf('<x:xmpmeta');
       if (xmpStart !== -1) {
         const xmpEnd = rawText.indexOf('</x:xmpmeta>', xmpStart);
@@ -351,6 +463,9 @@ export async function extractExifData(file: File): Promise<ExtractedExif> {
  * external CDN worker fetches so strict CSP stays intact).
  */
 export async function compressSpotImage(file: File): Promise<File> {
+  const downscaled = await compressDownscaled(file, 1920).catch(() => null);
+  if (downscaled) return downscaled;
+
   const options = {
     maxSizeMB: 1.0,
     maxWidthOrHeight: 1920,
